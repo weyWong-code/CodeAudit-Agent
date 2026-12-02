@@ -1,0 +1,29 @@
+[project]
+name = "codeaudit-agent"
+version = "0.1.0"
+description = "Add your description here"
+requires-python = ">=3.13"
+dependencies = [
+    "httpx>=0.29.0",
+    "langchain>=1.5.2",
+    "langchain-core>=1.8.5",
+    "langchain-mcp-adapters>=0.3.2",
+    "langchain-openai>=1.8.5",
+    "langgraph>=1.2.25",
+    "mcp>=1.30.0",
+    "networkx>=3.7",
+    "pydantic>=2.14.4",
+    "python-dotenv>=1.2.4",
+    "pyyaml>=6.0.4",
+    "tiktoken>=0.14.0",
+    "tree-sitter>=0.27.0",
+    "tree-sitter-java>=0.23.5",
+    "tree-sitter-javascript>=0.25.0",
+    "tree-sitter-python>=0.25.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
