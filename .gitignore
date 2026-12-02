@@ -1,0 +1,23 @@
+# PyCharm 本地配置
+.idea/
+
+# Python 虚拟环境与缓存
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# 环境变量与敏感 API Key（防止泄露）
+.env
+.env.*
+*.key
+*.pem
+
+# 系统与日志临时文件
+.DS_Store
+Thumbs.db
+*.log
