@@ -1,11 +1,11 @@
 from langgraph.graph import END, START, StateGraph
 
-from agents.project_understanding import n1_project_understanding
-from agents.vulnerability_discovery import n2_vuln_discovery
-from agents.poc_generation import n3_poc_writing
-from agents.vulnerability_verification import n4_vuln_verification
-from agents.report_generation import n5_report_generation
 from graph.state import AuditState
+from nodes.analyzer_node import n1_project_understanding
+from nodes.scanner_node import n2_vuln_discovery
+from nodes.poc_node import n3_poc_writing
+from nodes.validator_node import n4_vuln_verification
+from nodes.reporter_node import n5_report_generation
 
 
 def build_workflow():
