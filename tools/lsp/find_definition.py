@@ -1,0 +1,39 @@
+"""查询符号定义，复用共享 Java LSP 会话。"""
+
+from pathlib import Path
+
+# 直接运行本文件时，将项目目录加入导入路径，方便在 PyCharm 中调试。
+if __name__ == "__main__" and not __package__:
+    import sys
+
+    project_dir = Path(__file__).resolve().parents[2]
+    sys.path.insert(0, str(project_dir))
+
+from tools.filesystem.common import ToolResult
+from tools.lsp.server_manager import run_position_query
+
+
+def find_definition(root: str | Path, path: str, line: int, column: int) -> ToolResult:
+    """查询 root 内 path 的符号定义，返回统一工具响应。
+
+    line 从 1 开始，column 从 0 开始，按 UTF-8 字节计数。
+    """
+    return run_position_query(root, path, line, column, "textDocument/definition", "definitionProvider")
+
+
+if __name__ == "__main__":
+    import json
+
+    from tools.lsp.server_manager import close_servers
+
+    root = r"D:\utils\agent\deepagents-full-test\C83-api-java"
+    path = "src/main/java/c83/Test.java"
+    # 第 15 行 userList.add(name) 中的 userList，查询其字段定义。
+    line = 15
+    column = 8
+
+    try:
+        result = find_definition(root, path, line, column)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    finally:
+        close_servers()
