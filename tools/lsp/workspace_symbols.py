@@ -1,4 +1,4 @@
-"""通过 JDT LS 搜索整个项目工作空间的符号。"""
+"""通过 JDT LS 根据关键词搜索项目中的代码符号。"""
 
 import logging
 from pathlib import Path
@@ -33,17 +33,33 @@ def workspace_symbols(root: str | Path, query: str) -> ToolResult:
     except (OSError, ValueError, TypeError, ToolError) as error:
         return failure(error)
 
-
 if __name__ == "__main__":
     import json
+    from pathlib import Path
+    from tools.lsp.server_manager import get_server, close_servers
 
-    from tools.lsp.server_manager import close_servers
-
-    root = r"D:\utils\agent\deepagents-full-test\C83-api-java"
-    query = "SampleController"
+    root = Path(
+        r"D:\utils\agent\deepagents-full-test\C83-api-java"
+    ).resolve()
 
     try:
-        result = workspace_symbols(root, query)
+        server = get_server(root)
+        server.client.wait_ready()
+
+        # 同步接口文件
+        path = root / "src/main/java/c83/UserService.java"
+        text = path.read_text(encoding="utf-8-sig")
+        server.sync_document(path, text)
+
+        # 同步实现类文件
+        path = root / "src/main/java/c83/UserServiceImpl.java"
+        text = path.read_text(encoding="utf-8-sig")
+        server.sync_document(path, text)
+
+        # 全局搜索
+        result = workspace_symbols(root, "UserServiceImpl")
+
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
     finally:
         close_servers()

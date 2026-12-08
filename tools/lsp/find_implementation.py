@@ -1,4 +1,5 @@
-"""查询接口或方法的实现，复用共享 Java LSP 会话。"""
+"""查找接口或方法的具体实现
+。"""
 
 from pathlib import Path
 
@@ -23,18 +24,36 @@ def find_implementation(root: str | Path, path: str, line: int, column: int) -> 
 
 if __name__ == "__main__":
     import json
+    from pathlib import Path
+    from tools.lsp.server_manager import get_server, close_servers
 
-    from tools.lsp.server_manager import close_servers
+    root = Path(
+        r"D:\utils\agent\deepagents-full-test\C83-api-java"
+    ).resolve()
 
-    root = r"D:\utils\agent\deepagents-full-test\C83-api-java"
-    path = "src/main/java/c83/Test.java"
-    # 第 14 行 addUser 方法；此示例没有接口/重写关系，结果可能为空。
-    # 调试接口实现时，将行列改为目标接口或抽象方法的位置。
-    line = 14
-    column = 16
+    path = "src/main/java/c83/UserService.java"
 
     try:
-        result = find_implementation(root, path, line, column)
+        server = get_server(root)
+        server.client.wait_ready()
+
+        # 同步接口文件
+        interface_path = root / path
+        text = interface_path.read_text(encoding="utf-8-sig")
+        server.sync_document(interface_path, text)
+
+        # 同步实现类文件
+        impl_path = root / "src/main/java/c83/UserServiceImpl.java"
+        text = impl_path.read_text(encoding="utf-8-sig")
+        server.sync_document(impl_path, text)
+
+        # 查询接口实现
+        result = find_implementation(root, path, 3, 17)
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
+        # 查询方法实现
+        result = find_implementation(root, path, 4, 9)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+
     finally:
         close_servers()

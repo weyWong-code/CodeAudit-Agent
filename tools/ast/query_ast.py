@@ -1,4 +1,4 @@
-"""按指定的语法结构，在语法树里精确查找匹配的位置。"""
+"""按指定的语法结构表达式，在语法树里精确查找匹配的位置。"""
 import logging
 from pathlib import Path
 

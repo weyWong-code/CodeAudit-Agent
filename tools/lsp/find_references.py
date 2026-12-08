@@ -1,4 +1,5 @@
-"""查询符号引用，排除声明，复用共享 Java LSP 会话。"""
+"""查找指定符号的引用位置
+"""
 
 from pathlib import Path
 
@@ -23,17 +24,31 @@ def find_references(root: str | Path, path: str, line: int, column: int) -> Tool
 
 if __name__ == "__main__":
     import json
-
     from tools.lsp.server_manager import close_servers
 
     root = r"D:\utils\agent\deepagents-full-test\C83-api-java"
-    path = "src/main/java/c83/Test.java"
-    # 第 12 行声明的 userList 字段，查询它在源码中的使用位置。
-    line = 12
-    column = 25
 
     try:
-        result = find_references(root, path, line, column)
+        # 案例一：查询 userList 变量的引用
+        result = find_references(
+            root, "src/main/java/c83/Test.java", 12, 25
+        )
+        print("变量引用查询结果：")
         print(json.dumps(result, ensure_ascii=False, indent=2))
+
+        # 案例二：查询 name 参数的引用
+        result = find_references(
+            root, "src/main/java/c83/Test.java", 14, 31
+        )
+        print("参数引用查询结果：")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+
+        # 案例三：查询 UserService 接口的引用
+        result = find_references(
+            root, "src/main/java/c83/UserService.java", 3, 17
+        )
+        print("接口引用查询结果：")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+
     finally:
         close_servers()

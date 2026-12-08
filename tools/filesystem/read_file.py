@@ -1,4 +1,5 @@
-"""按行读取项目文本文件。"""
+"""读取指定文件的源码内容
+。"""
 
 import logging
 from pathlib import Path

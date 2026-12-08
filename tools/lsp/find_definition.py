@@ -1,4 +1,4 @@
-"""查询符号定义，复用共享 Java LSP 会话。"""
+"""查询符号定义，查找指定符号的定义位置"""
 
 from pathlib import Path
 

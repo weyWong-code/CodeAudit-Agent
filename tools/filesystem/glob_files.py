@@ -1,4 +1,4 @@
-"""按文件名或 Glob 表达式查找文本文件。"""
+"""按文件名或 Glob 表达式查找文件。"""
 
 import logging
 from pathlib import Path

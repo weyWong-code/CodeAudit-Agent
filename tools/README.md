@@ -1,3 +1,5 @@
+总体总结：Filesystem 负责读取代码，AST 负责理解代码结构，LSP 负责理解代码关系。
+
 # LangChain 工具适配
 
 `langchain_adapter.py` 使用 `@tool(parse_docstring=True)`，从包装函数的签名和中文 Args 说明自动生成 Tool Schema。每个包装函数将调用委托给已有的普通 Python 函数，返回 success、data、error、meta。

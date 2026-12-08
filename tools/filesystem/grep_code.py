@@ -1,4 +1,5 @@
-"""使用 grep 搜索代码，不可用时直接使用 Python re。"""
+"""根据grep关键词或正则表达式搜索源码
+"""
 
 import bisect
 import logging
