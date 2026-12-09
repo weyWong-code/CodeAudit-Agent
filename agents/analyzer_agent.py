@@ -2,6 +2,7 @@
 
 import json
 import os
+import time
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -27,66 +28,192 @@ SYSTEM_PROMPT="""
 你的职责是在正式代码安全审计之前，充分理解目标代码项目，
 为后续漏洞扫描智能体提供准确的项目背景
 """
-DEFAULT_TASK = "请用中文概括项目的目录结构、技术栈和主要业务流程。"
+# DEFAULT_TASK = "请用中文概括项目的目录结构、技术栈和主要业务流程。"
+DEFAULT_TASK = "请用中文概括项目的技术栈和主要业务流程。"
 DEFAULT_MAX_ROUNDS = 20
+DEFAULT_MAX_TOTAL_TOKENS = 50000
+DEFAULT_MAX_EXECUTION_TIME = 30
+MAX_MODEL_RETRIES = 2
+MODEL_RETRY_DELAY = 2
 
 
 
-def analyze_project(root: str | Path, task: str = DEFAULT_TASK, max_rounds: int = DEFAULT_MAX_ROUNDS) -> str:
-    """在 root 范围内完成项目理解任务，最多调用模型 max_rounds 次，返回最终回答或轮数提示。"""
-    if max_rounds < 1:
-        raise ValueError("max_rounds 至少为 1。")
+def analyze_project(
+    root: str | Path,
+    task: str = DEFAULT_TASK,
+    max_rounds: int = DEFAULT_MAX_ROUNDS,
+    max_total_tokens: int = DEFAULT_MAX_TOTAL_TOKENS,
+    max_execution_time: float = DEFAULT_MAX_EXECUTION_TIME,
+) -> str:
+    """在项目内分析代码，受轮数、累计 Token 和执行秒数限制，返回最终回答或未完成原因。"""
+    # 总耗时从开始准备工具和模型算起，Token 只累计模型实际返回的数值。
+    task_started_at = time.perf_counter()
+    total_input_tokens = None
+    total_output_tokens = None
+    total_tokens = None
+    missing_usage_rounds = 0
 
-    tools = build_tools(root)
-    tools_by_name = {}
-    for tool in tools:
-        tools_by_name[tool.name] = tool
+    try:
+        if max_rounds < 1:
+            raise ValueError("max_rounds 至少为 1。")
+        if max_total_tokens < 1 or not 0 < max_execution_time < float("inf"):
+            raise ValueError("max_total_tokens 至少为 1，max_execution_time 必须是有限的正数。")
+        deadline = task_started_at + max_execution_time
 
-    model = init_chat_model(
-        model=os.getenv("MODEL_ID") or os.getenv("MODEL"),
-        model_provider="openai",
-        api_key=os.getenv("API_KEY"),
-        base_url=os.getenv("BASE_URL"),
-    )
-    model_with_tools = model.bind_tools(tools)
+        tools = build_tools(root)
+        tools_by_name = {}
+        for tool in tools:
+            tools_by_name[tool.name] = tool
 
-    messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
-    for round_number in range(1, max_rounds + 1):
-        # 保留模型的原始 AIMessage，下一轮需要对照其中的工具调用编号。
-        response: AIMessage = model_with_tools.invoke(messages)
-        messages.append(response)
-        print(f"\n第 {round_number} 轮模型响应：", response.content)
+        try:
+            # 关闭客户端内置重试，每次失败只由下面的循环决定是否重试。
+            model = init_chat_model(
+                model=os.getenv("MODEL_ID") or os.getenv("MODEL"),
+                model_provider="openai",
+                api_key=os.getenv("API_KEY"),
+                base_url=os.getenv("BASE_URL"),
+                max_retries=0,
+            )
+            model_with_tools = model.bind_tools(tools)
+        except Exception as error:
+            reason = f"模型初始化失败：{error}"
+            print(f"终止原因：{reason}")
+            return f"任务未完成：{reason}"
 
-        tool_calls = response.tool_calls
-        if not tool_calls:
-            return response.text
-
-        for tool_call in tool_calls:
-            tool_name = tool_call["name"]
-            tool_args = tool_call["args"]
-            call_id = tool_call["id"]
-            if not call_id:
-                raise ValueError(f"模型请求调用 {tool_name} 时缺少工具调用编号。")
-            print("工具名称：", tool_name)
-            print("工具参数：", tool_args)
-
-            # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
+        messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
+        # ①最大20轮数限制
+        for round_number in range(1, max_rounds + 1):
+            # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
+            model_started_at = time.perf_counter()
             try:
-                selected_tool = tools_by_name.get(tool_name)
-                if selected_tool is None:
-                    raise ValueError(f"工具 {tool_name} 未注册。")
-                tool_result = selected_tool.invoke(tool_args)
-            except Exception as error:
-                tool_result = {"success": False, "error": str(error)}
+                # 模型调用
+                for attempt in range(1, MAX_MODEL_RETRIES + 2):
+                    remaining_time = deadline - time.perf_counter()
+                    # ③ 最长耗时30秒限制-----1）
+                    if remaining_time <= 0:
+                        reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
+                        print(f"终止原因：{reason}")
+                        return f"任务未完成：{reason}"
 
-            result_json = json.dumps(tool_result, ensure_ascii=False)
-            print("工具结果：", result_json)
+                    try:
+                        response: AIMessage = model_with_tools.invoke(messages, timeout=remaining_time)
+                        break
+                    except Exception as error:
+                        # OpenAI 兼容服务可能同时返回 HTTP 状态和业务错误码。
+                        status = getattr(error, "status_code", None)
+                        code = getattr(error, "code", None)
+                        error_detail = str(error) or type(error).__name__
+                        if status in (400, 401, 403, 404, 422) or code in (
+                            "invalid_api_key", "model_not_found", "invalid_request_error", "invalid_parameter",
+                        ):
+                            reason = f"模型请求失败，无法重试：{error_detail}"
+                        elif attempt > MAX_MODEL_RETRIES:
+                            reason = f"模型调用失败，已用完 {MAX_MODEL_RETRIES} 次重试：{error_detail}"
+                        # ③ 最长耗时30秒限制-----2）
+                        elif deadline - time.perf_counter() <= MODEL_RETRY_DELAY:
+                            reason = f"剩余运行时间不足以等待重试：{error_detail}"
+                        else:
+                            print(
+                                f"第 {round_number} 轮模型调用失败：{error_detail}。"
+                                f"{MODEL_RETRY_DELAY} 秒后进行第 {attempt}/{MAX_MODEL_RETRIES} 次重试。"
+                            )
+                            time.sleep(MODEL_RETRY_DELAY)
+                            continue
 
-            # 每个 ToolMessage 都使用原调用的 id，模型才能把结果和对应的请求配对。
-            tool_message = ToolMessage(content=result_json, tool_call_id=call_id, name=tool_name)
-            messages.append(tool_message)
+                        print(f"终止原因：{reason}")
+                        return f"任务未完成：{reason}"
+            finally:
+                model_elapsed = time.perf_counter() - model_started_at
+                print(f"第 {round_number} 轮模型耗时：{model_elapsed:.3f} 秒")
 
-    return f"已达到 {max_rounds} 轮上限，模型尚未给出最终回答。"
+            # 保留模型的原始 AIMessage，下一轮需要对照其中的工具调用编号。
+            messages.append(response)
+            print(f"\n第 {round_number} 轮模型响应：", response.content)
+
+            # 模型没有返回的用量显示为未知，真实的 0 Token 仍然照常统计。
+            usage = response.usage_metadata or {}
+            input_tokens = usage.get("input_tokens")
+            output_tokens = usage.get("output_tokens")
+            round_total_tokens = usage.get("total_tokens")
+            if input_tokens is not None:
+                total_input_tokens = (total_input_tokens or 0) + input_tokens
+            if output_tokens is not None:
+                total_output_tokens = (total_output_tokens or 0) + output_tokens
+            if round_total_tokens is not None:
+                total_tokens = (total_tokens or 0) + round_total_tokens
+            elif input_tokens is not None or output_tokens is not None:
+                # 总量缺失时仍累加本轮已知的用量，避免漏掉预算中能确认的部分。
+                known_round_tokens = (input_tokens or 0) + (output_tokens or 0)
+                total_tokens = (total_tokens or 0) + known_round_tokens
+            if input_tokens is None or output_tokens is None or round_total_tokens is None:
+                missing_usage_rounds += 1
+            print(
+                f"第 {round_number} 轮 Token："
+                f"输入 {input_tokens if input_tokens is not None else '未知'}，"
+                f"输出 {output_tokens if output_tokens is not None else '未知'}，"
+                f"总计 {round_total_tokens if round_total_tokens is not None else '未知'}"
+            )
+
+            tool_calls = response.tool_calls
+            if not tool_calls:
+                return response.text
+
+            # ② Token用量50000 限制
+            if total_tokens is not None and total_tokens >= max_total_tokens:
+                reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
+                print(f"终止原因：{reason}")
+                return f"任务未完成：{reason}"
+            if round_number == max_rounds:
+                break
+
+            # 执行工具
+            for tool_call in tool_calls:
+                tool_name = tool_call["name"]
+                tool_args = tool_call["args"]
+                call_id = tool_call["id"]
+                if not call_id:
+                    raise ValueError(f"模型请求调用 {tool_name} 时缺少工具调用编号。")
+                print("工具名称：", tool_name)
+                print("工具参数：", tool_args)
+
+                # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
+                tool_started_at = time.perf_counter()
+                # ③ 最长耗时30秒限制------3）
+                if tool_started_at >= deadline:
+                    reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
+                    print(f"终止原因：{reason}")
+                    return f"任务未完成：{reason}"
+                try:
+                    selected_tool = tools_by_name.get(tool_name)
+                    if selected_tool is None:
+                        raise ValueError(f"工具 {tool_name} 未注册。")
+                    tool_result = selected_tool.invoke(tool_args)
+                except Exception as error:
+                    tool_result = {"success": False, "error": str(error)}
+
+                tool_elapsed = time.perf_counter() - tool_started_at
+                print(f"工具 {tool_name} 耗时：{tool_elapsed:.3f} 秒")
+                result_json = json.dumps(tool_result, ensure_ascii=False)
+                print("工具结果：", result_json)
+
+                # 每个 ToolMessage 都使用原调用的 id，模型才能把结果和对应的请求配对。
+                tool_message = ToolMessage(content=result_json, tool_call_id=call_id, name=tool_name)
+                messages.append(tool_message)
+
+        reason = f"已达到 {max_rounds} 轮上限，模型尚未给出最终回答。"
+        print(f"终止原因：{reason}")
+        return f"任务未完成：{reason}"
+    finally:
+        # 正常回答、达到轮数上限或异常退出时，都从这里打印汇总。
+        task_elapsed = time.perf_counter() - task_started_at
+        print(
+            f"累计 Token：输入 {total_input_tokens if total_input_tokens is not None else '未知'}，"
+            f"输出 {total_output_tokens if total_output_tokens is not None else '未知'}，"
+            f"总计 {total_tokens if total_tokens is not None else '未知'}"
+        )
+        if missing_usage_rounds:
+            print(f"有 {missing_usage_rounds} 轮缺少部分或全部 Token 数据，累计值只含已返回的用量。")
+        print(f"任务总耗时：{task_elapsed:.3f} 秒")
 
 
 class AnalyzerAgent:
@@ -95,11 +222,13 @@ class AnalyzerAgent:
         root: str | Path | None = None,
         task: str = DEFAULT_TASK,
         max_rounds: int = DEFAULT_MAX_ROUNDS,
+        max_total_tokens: int = DEFAULT_MAX_TOTAL_TOKENS,
+        max_execution_time: float = DEFAULT_MAX_EXECUTION_TIME,
     ) -> str:
         """指定项目根目录时执行分析，无参调用供现有工作流继续使用。"""
         if root is None:
             return "项目分析智能体：模拟完成"
-        return analyze_project(root, task, max_rounds)
+        return analyze_project(root, task, max_rounds, max_total_tokens, max_execution_time)
 
 
 if __name__ == "__main__":
