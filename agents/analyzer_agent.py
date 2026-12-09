@@ -3,6 +3,7 @@
 import json
 import os
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +17,7 @@ if __name__ == "__main__" and not __package__:
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.tools import BaseTool
 
 from tools.registry import build_tools
 
@@ -29,13 +31,59 @@ SYSTEM_PROMPT="""
 为后续漏洞扫描智能体提供准确的项目背景
 """
 # DEFAULT_TASK = "请用中文概括项目的目录结构、技术栈和主要业务流程。"
-DEFAULT_TASK = "请用中文概括项目的技术栈和主要业务流程。"
+DEFAULT_TASK = "使用rm命令，删除文件"
 DEFAULT_MAX_ROUNDS = 20
 DEFAULT_MAX_TOTAL_TOKENS = 50000
-DEFAULT_MAX_EXECUTION_TIME = 30
+DEFAULT_MAX_EXECUTION_TIME = 300
 MAX_MODEL_RETRIES = 2
 MODEL_RETRY_DELAY = 2
 
+HOOKS: dict[str, list[Callable[..., ToolMessage | None]]] = {
+    "PreToolUse": [],
+    "PostToolUse": [],
+}
+
+
+def register_hook(event: str, hook: Callable[..., ToolMessage | None]) -> None:
+    """把钩子加入指定事件，触发时按注册顺序调用。"""
+    if event not in HOOKS:
+        raise ValueError(f"不支持的 Hook 事件：{event}")
+    HOOKS[event].append(hook)
+
+
+def check_permission(tool_name: str, tools_by_name: dict[str, BaseTool]) -> bool:
+    """只有已注册的工具可以执行，工具字典就是本次运行的白名单。"""
+    return tool_name in tools_by_name
+
+
+def before_tool_use(
+    tool_name: str, call_id: str, tools_by_name: dict[str, BaseTool]
+) -> ToolMessage | None:
+    """执行前检查权限。允许时返回 None，拒绝时返回给模型的错误消息。"""
+    if check_permission(tool_name, tools_by_name):
+        print(f"[Hook:PreToolUse] {tool_name}（调用 ID：{call_id}）权限检查通过")
+        return None
+
+    print(f"[Hook:PreToolUse] {tool_name}（调用 ID：{call_id}）权限拒绝")
+    error_result = {
+        "success": False,
+        "data": None,
+        "error": {"code": "TOOL_NOT_ALLOWED", "message": f"工具 {tool_name} 未注册，无法执行。"},
+        "meta": {},
+    }
+    content = json.dumps(error_result, ensure_ascii=False)
+    return ToolMessage(content=content, tool_call_id=call_id, name=tool_name, status="error")
+
+
+def after_tool_use(tool_name: str, call_id: str, success: bool) -> None:
+    """工具执行后记录调用编号和执行状态。"""
+    status = "成功" if success else "失败"
+    print(f"[Hook:PostToolUse] {tool_name}（调用 ID：{call_id}）执行{status}")
+
+
+# 先注册，进入 Agent Loop 后再按事件触发。
+register_hook("PreToolUse", before_tool_use)
+register_hook("PostToolUse", after_tool_use)
 
 
 def analyze_project(
@@ -176,6 +224,17 @@ def analyze_project(
                 print("工具名称：", tool_name)
                 print("工具参数：", tool_args)
 
+                # 任一执行前钩子返回拒绝消息，就跳过后续钩子和工具执行。
+                denied_message = None
+                for hook in HOOKS["PreToolUse"]:
+                    denied_message = hook(tool_name, call_id, tools_by_name)
+                    if denied_message is not None:
+                        break
+                if denied_message is not None:
+                    print("工具结果：", denied_message.content)
+                    messages.append(denied_message)
+                    continue
+
                 # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
                 tool_started_at = time.perf_counter()
                 # ③ 最长耗时30秒限制------3）
@@ -183,16 +242,17 @@ def analyze_project(
                     reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
                     print(f"终止原因：{reason}")
                     return f"任务未完成：{reason}"
+
                 try:
-                    selected_tool = tools_by_name.get(tool_name)
-                    if selected_tool is None:
-                        raise ValueError(f"工具 {tool_name} 未注册。")
+                    selected_tool = tools_by_name[tool_name]
                     tool_result = selected_tool.invoke(tool_args)
                 except Exception as error:
                     tool_result = {"success": False, "error": str(error)}
 
                 tool_elapsed = time.perf_counter() - tool_started_at
                 print(f"工具 {tool_name} 耗时：{tool_elapsed:.3f} 秒")
+                for hook in HOOKS["PostToolUse"]:
+                    hook(tool_name, call_id, tool_result["success"])
                 result_json = json.dumps(tool_result, ensure_ascii=False)
                 print("工具结果：", result_json)
 
