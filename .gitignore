@@ -21,3 +21,6 @@ __pycache__/
 .DS_Store
 Thumbs.db
 *.log
+
+# 智能体任务归档
+/.runtime/

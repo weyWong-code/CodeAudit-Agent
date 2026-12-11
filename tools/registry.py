@@ -1,4 +1,4 @@
-"""将文件系统、AST 和 LSP 工具注册为 LangChain 工具。"""
+"""将文件系统、AST、LSP 和归档回读工具注册为 LangChain 工具。"""
 
 from pathlib import Path
 
@@ -16,6 +16,8 @@ from langchain_core.tools import BaseTool, tool
 
 from tools import ast, filesystem, lsp
 from tools.filesystem.common import ToolResult, project_root
+from tools.read_archive import MAX_ARCHIVE_PAGE_CHARS
+from tools.read_archive import read_archive as read_task_archive
 
 """
 根据目前 registry.py 中的12个工具，可以按照文件查找、语法分析、语义关系分析三个层次来理解。
@@ -24,8 +26,13 @@ AST类：核心作用：理解代码由什么组成，代码树。    代码是�
 LSP类：核心作用：理解代码之间的关系，语义调用链路分析   代码之间是什么关系？
 """
 
-def build_tools(root: str | Path) -> list[BaseTool]:
-    """接收宿主指定的项目根目录，返回 12 个带自动生成参数 Schema 的工具。"""
+def build_tools(
+    root: str | Path,
+    *,
+    task_dir: Path | None = None,
+    archive_result_max_chars: int | None = None,
+) -> list[BaseTool]:
+    """绑定项目根目录和可选的任务归档目录，返回 13 个 LangChain 工具。"""
     # 包装函数从外层读取授权目录，工具参数只声明模型可以填写的字段。
     authorized_root = project_root(root)
 
@@ -195,10 +202,30 @@ def build_tools(root: str | Path) -> list[BaseTool]:
         """
         return lsp.workspace_symbols(authorized_root, query)
 
+    @tool(parse_docstring=True)
+    def read_archive(archive_id: str, offset: int = 0, limit: int = MAX_ARCHIVE_PAGE_CHARS) -> ToolResult:
+        """按需读取本次任务中因上下文裁剪而归档的原始工具结果。
+
+        当工具结果包含 meta.context_trim，且现有信息不足以完成分析时，
+        使用其中的 archive_id 分段读取原始 JSON 文本。
+        如果现有信息已经足够，则无需调用本工具。
+
+        返回文本片段、has_more 和 next_offset。
+        当 has_more 为 true 且仍需更多信息时，使用 next_offset 继续读取。
+
+        Args:
+            archive_id: 裁剪提示中提供的归档编号，例如 tool_001。
+            offset: 起始字符偏移量，从 0 开始，默认 0。
+            limit: 单次最多读取的字符数。省略时使用单页上限，也可填写更小的正整数。
+                受上下文长度限制，实际返回的字符数可能小于该值。
+        """
+        return read_task_archive(task_dir, archive_id, offset, limit, max_result_chars=archive_result_max_chars)
+
     return [
         list_files, read_file, glob_files, grep_code, project_stats,
         parse_ast, extract_symbols, query_ast,
         find_definition, find_references, find_implementation, workspace_symbols,
+        read_archive,
     ]
 
 
@@ -214,6 +241,7 @@ if __name__ == "__main__":
         "list_files", "read_file", "glob_files", "grep_code", "project_stats",
         "parse_ast", "extract_symbols", "query_ast",
         "find_definition", "find_references", "find_implementation", "workspace_symbols",
+        "read_archive",
     }
     tools_by_name = {}
     for registered_tool in registered_tools:
@@ -225,7 +253,8 @@ if __name__ == "__main__":
         print(json.dumps(schema, ensure_ascii=False, indent=2))
         assert "root" not in schema["properties"], f"{registered_tool.name} 暴露了 root 参数"
 
-    assert len(registered_tools) == 12 and set(tools_by_name) == expected_names, "工具注册不完整"
+    assert len(registered_tools) == 13 and set(tools_by_name) == expected_names, "工具注册不完整"
+    assert set(tools_by_name["read_archive"].args) == {"archive_id", "offset", "limit"}
     print("注册验证通过，所有工具的 Schema 均不包含 root 参数。")
 
     arguments = {"path": "pyproject.toml", "end_line": 2}

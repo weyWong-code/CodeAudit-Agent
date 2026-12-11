@@ -5,6 +5,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from uuid import uuid4
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -19,6 +20,7 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
+from harness.context_management import prepare_tool_result
 from tools.registry import build_tools
 
 # 模型配置放在文件顶部，开始分析时再创建客户端。
@@ -26,23 +28,23 @@ load_dotenv(REPO_ROOT / ".env")
 
 SYSTEM_PROMPT="""
 你是一名专业的代码项目分析智能体（AnalyzerAgent）。
-
-你的职责是在正式代码安全审计之前，充分理解目标代码项目，
-为后续漏洞扫描智能体提供准确的项目背景
+你的职责是在正式代码安全审计之前，充分理解目标代码项目，为后续漏洞扫描智能体提供准确的项目背景
+工具结果可能被裁剪。预览不足时，根据 meta.context_trim.archive_id 调用 read_archive 分段读取原始结果。
 """
-# DEFAULT_TASK = "请用中文概括项目的目录结构、技术栈和主要业务流程。"
-DEFAULT_TASK = "使用rm命令，删除文件"
+DEFAULT_TASK = ("分析项目的service相关实现类,如果你觉得拿到的信息不够，拿到 archive_id 后，这种信息不够的情况必须调用read_archive代替read_file工具读取完整文件。代码中的重复逻辑也要读取，不能忽略")
+
+# 超时限制
 DEFAULT_MAX_ROUNDS = 20
-DEFAULT_MAX_TOTAL_TOKENS = 50000
+DEFAULT_MAX_TOTAL_TOKENS = 150000
 DEFAULT_MAX_EXECUTION_TIME = 300
 MAX_MODEL_RETRIES = 2
 MODEL_RETRY_DELAY = 2
+MAX_TOOL_RESULT_CHARS = 8000
 
 HOOKS: dict[str, list[Callable[..., ToolMessage | None]]] = {
     "PreToolUse": [],
     "PostToolUse": [],
 }
-
 
 def register_hook(event: str, hook: Callable[..., ToolMessage | None]) -> None:
     """把钩子加入指定事件，触发时按注册顺序调用。"""
@@ -108,7 +110,10 @@ def analyze_project(
             raise ValueError("max_total_tokens 至少为 1，max_execution_time 必须是有限的正数。")
         deadline = task_started_at + max_execution_time
 
-        tools = build_tools(root)
+        # 每次分析使用独立编号，只有出现过大的工具结果才创建归档目录。
+        task_dir = REPO_ROOT / ".runtime" / uuid4().hex
+        # 获取所有工具
+        tools = build_tools(root, task_dir=task_dir, archive_result_max_chars=MAX_TOOL_RESULT_CHARS)
         tools_by_name = {}
         for tool in tools:
             tools_by_name[tool.name] = tool
@@ -129,6 +134,8 @@ def analyze_project(
             return f"任务未完成：{reason}"
 
         messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
+
+        # ===开启Agent Loop循环
         # ①最大20轮数限制
         for round_number in range(1, max_rounds + 1):
             # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
@@ -214,7 +221,7 @@ def analyze_project(
             if round_number == max_rounds:
                 break
 
-            # 执行工具
+            # 执行工具过程
             for tool_call in tool_calls:
                 tool_name = tool_call["name"]
                 tool_args = tool_call["args"]
@@ -253,7 +260,9 @@ def analyze_project(
                 print(f"工具 {tool_name} 耗时：{tool_elapsed:.3f} 秒")
                 for hook in HOOKS["PostToolUse"]:
                     hook(tool_name, call_id, tool_result["success"])
-                result_json = json.dumps(tool_result, ensure_ascii=False)
+
+                # 原始工具结果不变，根据预算限制决定是否压缩  L1工具层面压缩
+                result_json = prepare_tool_result(tool_result, task_dir, MAX_TOOL_RESULT_CHARS, tool_name=tool_name)
                 print("工具结果：", result_json)
 
                 # 每个 ToolMessage 都使用原调用的 id，模型才能把结果和对应的请求配对。
@@ -299,6 +308,8 @@ if __name__ == "__main__":
     root = Path(r"D:\utils\agent\test-shop-project")
     try:
         answer = analyze_project(root)
-        print("\n最终回答：", answer)
+        print("\n__main__最终回答")
+        print()
+        print("\n", answer)
     finally:
         close_servers(root)
