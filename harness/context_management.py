@@ -1,4 +1,4 @@
-"""过大的工具结果先归档，再生成发给模型的简短预览。"""
+"""管理工具结果预览和较早的完整对话轮次。"""
 
 import json
 import logging
@@ -13,6 +13,8 @@ if __name__ == "__main__" and not __package__:
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage, messages_to_dict
+
 from tools.filesystem.common import ToolError, safe_path
 
 logger = logging.getLogger(__name__)
@@ -20,6 +22,11 @@ logger = logging.getLogger(__name__)
 
 def save_tool_result(task_dir: Path, content: str) -> str:
     """把原始 JSON 写到本次任务目录，写入完成后返回归档编号。"""
+    return _save_archive(task_dir, content, "tool")
+
+
+def _save_archive(task_dir: Path, content: str, prefix: str) -> str:
+    """工具结果和旧轮次共用同一个目录，按各自的前缀编号。"""
     task_dir = task_dir.absolute()
     # Windows 临时目录可能使用短路径。只规范化工程根，保留子目录供链接检查。
     repo_root = task_dir.parent.parent.resolve()
@@ -33,7 +40,7 @@ def save_tool_result(task_dir: Path, content: str) -> str:
 
     number = 1
     while True:
-        archive_id = f"tool_{number:03d}"
+        archive_id = f"{prefix}_{number:03d}"
         archive_path = results_dir / f"{archive_id}.json"
         if not archive_path.exists():
             break
@@ -51,6 +58,101 @@ def save_tool_result(task_dir: Path, content: str) -> str:
             with suppress(OSError):
                 temporary.unlink(missing_ok=True)
     return archive_id
+
+
+def _history_tool_hints(response: AIMessage) -> str:
+    """从本轮工具请求提取最多三条线索，方便按路径、行号或关键词找归档。"""
+    hints = []
+    for call in response.tool_calls:
+        name = call["name"][:48].replace("\r", " ").replace("\n", " ")
+        args = call["args"]
+        parts = [name]
+        # 只提取定位所需的参数，引号用于区分参数值和索引文字。
+        for key, label in (("path", "路径"), ("query", "查询"), ("pattern", "匹配")):
+            value = args.get(key)
+            if not isinstance(value, str) or not value:
+                continue
+            if len(value) > 100:
+                # 长路径还要看得到文件名，查询词只保留开头。
+                if key == "path":
+                    value = value[:39] + "…" + value[-60:]
+                else:
+                    value = value[:99] + "…"
+            parts.append(f"{label}={json.dumps(value, ensure_ascii=False)}")
+
+        start = args.get("start_line")
+        end = args.get("end_line")
+        line = args.get("line")
+        if type(start) is int or type(end) is int:
+            first_line = start if type(start) is int else 1
+            last_line = end if type(end) is int else "文件末尾"
+            parts.append(f"行 {first_line}–{last_line}")
+        elif type(line) is int:
+            parts.append(f"第 {line} 行")
+
+        hint = " ".join(parts)
+        if hint not in hints:
+            hints.append(hint)
+        if len(hints) == 3:
+            break
+    return "；".join(hints)
+
+
+# L2消息层面压缩
+def trim_message_history(
+    messages: list[BaseMessage], task_dir: Path, archive_index: list[str]
+) -> list[BaseMessage]:
+    """归档较早的完整轮次，保留原始提示、任务和最近 5 轮。"""
+    keep_rounds = 5
+    round_starts = []
+    for index, message in enumerate(messages):
+        if isinstance(message, AIMessage):
+            round_starts.append((index, message))
+    if len(round_starts) <= keep_rounds:
+        return messages
+
+    complete_rounds = []
+    for index, (start, response) in enumerate(round_starts):
+        end = len(messages)
+        if index + 1 < len(round_starts):
+            end = round_starts[index + 1][0]
+        tool_messages = messages[start + 1:end]
+        expected_ids = [call["id"] for call in response.tool_calls]
+        actual_ids = [message.tool_call_id for message in tool_messages if isinstance(message, ToolMessage)]
+        # 一轮的工具结果必须全部齐备，权限拒绝或执行失败的回包也算结果。
+        if len(tool_messages) != len(actual_ids) or actual_ids != expected_ids:
+            break
+        complete_rounds.append((start, end, response))
+
+    archived_until = 0
+    for start, end, response in complete_rounds[:-keep_rounds]:
+        round_number = len(archive_index) + 1
+        try:
+            archived_round = {"round": round_number, "messages": messages_to_dict(messages[start:end])}
+            content = json.dumps(archived_round, ensure_ascii=False)
+            archive_id = _save_archive(task_dir, content, "history")
+        except (OSError, ToolError, TypeError, ValueError) as error:
+            logger.warning("[L2] 第 %s 轮归档失败，保留该轮消息：%s", round_number, error)
+            break
+
+        entry = f"第 {round_number} 轮：{archive_id}"
+        hints = _history_tool_hints(response)
+        if hints:
+            entry += f" | {hints}"
+        archive_index.append(entry)
+        archived_until = end
+        print(f"[L2] 第 {round_number} 轮已归档：{archive_id}")
+
+    if archived_until == 0:
+        return messages
+
+    # 前两条固定为原始 SystemMessage 和 HumanMessage。更新一条索引，再接剩余的轮次。
+    note = "早期轮次已归档。需要时用 read_archive 从 offset=0 读取，并按 next_offset 续读。\n"
+    note += "\n".join(archive_index)
+    retained = messages[:2]
+    retained.append(HumanMessage(content=note))
+    retained.extend(messages[archived_until:])
+    return retained
 
 
 def preview_data(value: Any, budget: int) -> Any:
@@ -98,7 +200,7 @@ def preview_data(value: Any, budget: int) -> Any:
         return value
     return None
 
-
+# L1工具层面压缩
 def prepare_tool_result(
     result: dict[str, Any], task_dir: Path, max_chars: int, *, tool_name: str = "工具"
 ) -> str:

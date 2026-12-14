@@ -204,17 +204,19 @@ def build_tools(
 
     @tool(parse_docstring=True)
     def read_archive(archive_id: str, offset: int = 0, limit: int = MAX_ARCHIVE_PAGE_CHARS) -> ToolResult:
-        """按需读取本次任务中因上下文裁剪而归档的原始工具结果。
+        """按需读取本次任务归档的原始工具结果或历史消息。
 
-        当工具结果包含 meta.context_trim，且现有信息不足以完成分析时，
-        使用其中的 archive_id 分段读取原始 JSON 文本。
+        当工具结果被裁剪且现有信息不足时，使用
+        meta.context_trim 中的 archive_id 读取原始工具结果。
+
+        当需要回看较早的历史消息时，使用历史归档索引中的 archive_id。
         如果现有信息已经足够，则无需调用本工具。
 
         返回文本片段、has_more 和 next_offset。
         当 has_more 为 true 且仍需更多信息时，使用 next_offset 继续读取。
 
         Args:
-            archive_id: 裁剪提示中提供的归档编号，例如 tool_001。
+            archive_id: 工具裁剪提示或历史索引中的编号，例如 tool_001 或 history_001。
             offset: 起始字符偏移量，从 0 开始，默认 0。
             limit: 单次最多读取的字符数。省略时使用单页上限，也可填写更小的正整数。
                 受上下文长度限制，实际返回的字符数可能小于该值。

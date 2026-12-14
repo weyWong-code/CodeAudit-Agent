@@ -17,10 +17,10 @@ if __name__ == "__main__" and not __package__:
 
 from dotenv import load_dotenv
 from langchain.chat_models import init_chat_model
-from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
-from harness.context_management import prepare_tool_result
+from harness.context_management import prepare_tool_result, trim_message_history
 from tools.registry import build_tools
 
 # 模型配置放在文件顶部，开始分析时再创建客户端。
@@ -31,15 +31,38 @@ SYSTEM_PROMPT="""
 你的职责是在正式代码安全审计之前，充分理解目标代码项目，为后续漏洞扫描智能体提供准确的项目背景
 工具结果可能被裁剪。预览不足时，根据 meta.context_trim.archive_id 调用 read_archive 分段读取原始结果。
 """
-DEFAULT_TASK = ("分析项目的service相关实现类,如果你觉得拿到的信息不够，拿到 archive_id 后，这种信息不够的情况必须调用read_archive代替read_file工具读取完整文件。代码中的重复逻辑也要读取，不能忽略")
+# DEFAULT_TASK = ("分析项目的service相关实现类,"
+#                 "如果你觉得拿到的信息不够，拿到 archive_id 后，这种信息不够的情况必须调用read_archive代替read_file工具读取完整文件。"
+#                 "如果你觉得信息足够，就不用调用read_archive获取归档内容了，"
+#                 "代码中的重复逻辑也要读取，不能忽略")
+
+DEFAULT_TASK = """
+这是一次 L2 历史归档测试。每轮只允许发出一条工具调用。
+收到本轮工具结果后，再执行下一步。完成回读前不要给最终答案。
+
+前 6 轮依次用 read_file 读取以下文件，每轮只读一个文件的第 1–2 行：
+1. mini-shop/pom.xml
+2. mini-shop/src/main/resources/application.yml
+3. mini-shop/src/main/java/com/example/shop/MiniShopApplication.java
+4. mini-shop/src/main/java/com/example/shop/controller/OrderController.java
+5. mini-shop/src/main/java/com/example/shop/service/OrderService.java
+6. mini-shop/src/main/java/com/example/shop/model/Order.java
+
+第 7 轮，从 L2 归档索引找到读取 pom.xml 的那一轮。
+使用索引中实际提供的 history_ 编号调用 read_archive，offset=0。
+如果第一页还没看到原来的 read_file 结果，就按 next_offset 续读。
+不要重新用 read_file 读取 pom.xml。
+
+最后告诉我使用了哪个 history_ 编号，以及归档中 pom.xml 的第 2 行是什么。
+"""
 
 # 超时限制
 DEFAULT_MAX_ROUNDS = 20
-DEFAULT_MAX_TOTAL_TOKENS = 150000
+DEFAULT_MAX_TOTAL_TOKENS = 350000
 DEFAULT_MAX_EXECUTION_TIME = 300
 MAX_MODEL_RETRIES = 2
 MODEL_RETRY_DELAY = 2
-MAX_TOOL_RESULT_CHARS = 8000
+MAX_TOOL_RESULT_CHARS = 10000
 
 HOOKS: dict[str, list[Callable[..., ToolMessage | None]]] = {
     "PreToolUse": [],
@@ -110,7 +133,7 @@ def analyze_project(
             raise ValueError("max_total_tokens 至少为 1，max_execution_time 必须是有限的正数。")
         deadline = task_started_at + max_execution_time
 
-        # 每次分析使用独立编号，只有出现过大的工具结果才创建归档目录。
+        # 每次分析使用独立编号，实际写入归档时才创建目录。
         task_dir = REPO_ROOT / ".runtime" / uuid4().hex
         # 获取所有工具
         tools = build_tools(root, task_dir=task_dir, archive_result_max_chars=MAX_TOOL_RESULT_CHARS)
@@ -133,11 +156,16 @@ def analyze_project(
             print(f"终止原因：{reason}")
             return f"任务未完成：{reason}"
 
-        messages = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
+        messages: list[BaseMessage] = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
+        archive_index: list[str] = []
 
         # ===开启Agent Loop循环
         # ①最大20轮数限制
         for round_number in range(1, max_rounds + 1):
+            # 上一轮的全部工具结果已经齐备。L2消息层面裁剪
+            if time.perf_counter() < deadline:
+                messages = trim_message_history(messages, task_dir, archive_index)
+
             # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
             model_started_at = time.perf_counter()
             try:

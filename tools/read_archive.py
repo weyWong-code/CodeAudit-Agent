@@ -1,4 +1,4 @@
-"""根据当前任务的归档编号，按字符分段读取原始工具结果。"""
+"""根据当前任务的归档编号，按字符分段读取工具结果或旧对话。"""
 
 import json
 import re
@@ -31,7 +31,7 @@ def read_archive(
         return failure(ToolError("INVALID_ARGUMENT", "offset 必须是非负整数。"))
     if type(limit) is not int or not 1 <= limit <= MAX_ARCHIVE_PAGE_CHARS:
         return failure(ToolError("INVALID_ARGUMENT", f"limit 必须在 1 到 {MAX_ARCHIVE_PAGE_CHARS} 之间。"))
-    valid_id = isinstance(archive_id, str) and re.fullmatch(r"tool_[0-9]{3,}", archive_id)
+    valid_id = isinstance(archive_id, str) and re.fullmatch(r"(?:tool|history)_[0-9]{3,}", archive_id)
     if task_dir is None or not valid_id:
         return failure(ToolError("ARCHIVE_NOT_FOUND", "本次任务没有这个归档编号。"))
 
