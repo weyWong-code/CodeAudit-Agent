@@ -20,7 +20,14 @@ from langchain.chat_models import init_chat_model
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.tools import BaseTool
 
-from harness.context_management import prepare_tool_result, trim_message_history
+from harness.context_management import (
+    compact_context,
+    estimate_context_tokens,
+    estimate_tools_tokens,
+    prepare_tool_result,
+    record_model_usage,
+    trim_message_history,
+)
 from tools.registry import build_tools
 
 # 模型配置放在文件顶部，开始分析时再创建客户端。
@@ -30,6 +37,7 @@ SYSTEM_PROMPT="""
 你是一名专业的代码项目分析智能体（AnalyzerAgent）。
 你的职责是在正式代码安全审计之前，充分理解目标代码项目，为后续漏洞扫描智能体提供准确的项目背景
 工具结果可能被裁剪。预览不足时，根据 meta.context_trim.archive_id 调用 read_archive 分段读取原始结果。
+名为 context_summary 的消息保存先前分析的摘要，可按其中的归档编号调用 read_archive 核对证据。
 """
 # DEFAULT_TASK = ("分析项目的service相关实现类,"
 #                 "如果你觉得拿到的信息不够，拿到 archive_id 后，这种信息不够的情况必须调用read_archive代替read_file工具读取完整文件。"
@@ -121,10 +129,7 @@ def analyze_project(
     """在项目内分析代码，受轮数、累计 Token 和执行秒数限制，返回最终回答或未完成原因。"""
     # 总耗时从开始准备工具和模型算起，Token 只累计模型实际返回的数值。
     task_started_at = time.perf_counter()
-    total_input_tokens = None
-    total_output_tokens = None
-    total_tokens = None
-    missing_usage_rounds = 0
+    usage_totals: dict[str, int] = {}
 
     try:
         if max_rounds < 1:
@@ -158,13 +163,38 @@ def analyze_project(
 
         messages: list[BaseMessage] = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
         archive_index: list[str] = []
+        model_context_window = int(os.getenv("MODEL_CONTEXT_WINDOW", "128000"))
+        compact_ratio = float(os.getenv("CONTEXT_COMPACT_RATIO", "0.7"))
+        compact_threshold = int(model_context_window * compact_ratio) #上下文的70%做为压缩的阈值
+        # 工具 Schema 在本次任务中固定，只估算一次。
+        tools_schema_tokens = estimate_tools_tokens(tools, model)
 
         # ===开启Agent Loop循环
         # ①最大20轮数限制
         for round_number in range(1, max_rounds + 1):
-            # 上一轮的全部工具结果已经齐备。L2消息层面裁剪
+            # L2消息层面裁剪
             if time.perf_counter() < deadline:
                 messages = trim_message_history(messages, task_dir, archive_index)
+
+            # L3语义层面压缩
+            if time.perf_counter() < deadline:
+                message_tokens = estimate_context_tokens(messages, model)
+                context_tokens = message_tokens + tools_schema_tokens
+
+                # L3 决定是否更新历史与摘要。未提交时继续用原请求。
+                if context_tokens >= compact_threshold:
+                    messages = compact_context(
+                        messages, task_dir, archive_index, model,
+                        message_tokens=message_tokens, deadline=deadline,
+                        usage_totals=usage_totals,
+                    )
+
+                    # ② 检查主模型与摘要模型的累计用量。
+                    total_tokens = usage_totals.get("total", 0)
+                    if total_tokens >= max_total_tokens:
+                        reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
+                        print(f"终止原因：{reason}")
+                        return f"任务未完成：{reason}"
 
             # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
             model_started_at = time.perf_counter()
@@ -172,7 +202,7 @@ def analyze_project(
                 # 模型调用
                 for attempt in range(1, MAX_MODEL_RETRIES + 2):
                     remaining_time = deadline - time.perf_counter()
-                    # ③ 最长耗时30秒限制-----1）
+                    # ③ 最长耗时30秒限制-----）
                     if remaining_time <= 0:
                         reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
                         print(f"终止原因：{reason}")
@@ -192,7 +222,6 @@ def analyze_project(
                             reason = f"模型请求失败，无法重试：{error_detail}"
                         elif attempt > MAX_MODEL_RETRIES:
                             reason = f"模型调用失败，已用完 {MAX_MODEL_RETRIES} 次重试：{error_detail}"
-                        # ③ 最长耗时30秒限制-----2）
                         elif deadline - time.perf_counter() <= MODEL_RETRY_DELAY:
                             reason = f"剩余运行时间不足以等待重试：{error_detail}"
                         else:
@@ -214,22 +243,11 @@ def analyze_project(
             print(f"\n第 {round_number} 轮模型响应：", response.content)
 
             # 模型没有返回的用量显示为未知，真实的 0 Token 仍然照常统计。
+            record_model_usage(response, usage_totals)
             usage = response.usage_metadata or {}
             input_tokens = usage.get("input_tokens")
             output_tokens = usage.get("output_tokens")
             round_total_tokens = usage.get("total_tokens")
-            if input_tokens is not None:
-                total_input_tokens = (total_input_tokens or 0) + input_tokens
-            if output_tokens is not None:
-                total_output_tokens = (total_output_tokens or 0) + output_tokens
-            if round_total_tokens is not None:
-                total_tokens = (total_tokens or 0) + round_total_tokens
-            elif input_tokens is not None or output_tokens is not None:
-                # 总量缺失时仍累加本轮已知的用量，避免漏掉预算中能确认的部分。
-                known_round_tokens = (input_tokens or 0) + (output_tokens or 0)
-                total_tokens = (total_tokens or 0) + known_round_tokens
-            if input_tokens is None or output_tokens is None or round_total_tokens is None:
-                missing_usage_rounds += 1
             print(
                 f"第 {round_number} 轮 Token："
                 f"输入 {input_tokens if input_tokens is not None else '未知'}，"
@@ -241,8 +259,9 @@ def analyze_project(
             if not tool_calls:
                 return response.text
 
-            # ② Token用量50000 限制
-            if total_tokens is not None and total_tokens >= max_total_tokens:
+            # 主任务-② 检查主模型与摘要模型的累计用量。
+            total_tokens = usage_totals.get("total", 0)
+            if total_tokens >= max_total_tokens:
                 reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
                 print(f"终止原因：{reason}")
                 return f"任务未完成：{reason}"
@@ -272,7 +291,7 @@ def analyze_project(
 
                 # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
                 tool_started_at = time.perf_counter()
-                # ③ 最长耗时30秒限制------3）
+                # 主任务-③ 最长耗时30秒限制------3）
                 if tool_started_at >= deadline:
                     reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
                     print(f"终止原因：{reason}")
@@ -304,12 +323,13 @@ def analyze_project(
         # 正常回答、达到轮数上限或异常退出时，都从这里打印汇总。
         task_elapsed = time.perf_counter() - task_started_at
         print(
-            f"累计 Token：输入 {total_input_tokens if total_input_tokens is not None else '未知'}，"
-            f"输出 {total_output_tokens if total_output_tokens is not None else '未知'}，"
-            f"总计 {total_tokens if total_tokens is not None else '未知'}"
+            f"累计 Token：输入 {usage_totals.get('input', '未知')}，"
+            f"输出 {usage_totals.get('output', '未知')}，"
+            f"总计 {usage_totals.get('total', '未知')}"
         )
-        if missing_usage_rounds:
-            print(f"有 {missing_usage_rounds} 轮缺少部分或全部 Token 数据，累计值只含已返回的用量。")
+        missing_calls = usage_totals.get("missing_calls", 0)
+        if missing_calls:
+            print(f"有 {missing_calls} 次模型调用缺少 Token 数据，累计值只含已返回的用量。")
         print(f"任务总耗时：{task_elapsed:.3f} 秒")
 
 
