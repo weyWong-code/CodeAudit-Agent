@@ -277,6 +277,7 @@ def compact_context(
         remaining_time = deadline - time.perf_counter()
         if remaining_time <= 0:
             return messages
+        print(f"[L3] 开始生成摘要，待压缩 {len(saved_rounds)} 轮，压缩前消息约 {message_tokens} Token。")
         response = model.invoke(summary_messages, timeout=remaining_time)
         record_model_usage(response, usage_totals)
 
@@ -286,6 +287,7 @@ def compact_context(
             logger.warning("[L3] 摘要为空或被截断，保留原消息。")
             return messages
         if time.perf_counter() >= deadline:
+            print("[L3] 摘要返回时已达到任务时间上限，保留原消息。")
             return messages
 
         # 只修改候选列表，失败时原列表里的旧摘要仍在。
@@ -296,10 +298,13 @@ def compact_context(
             retained.insert(2, summary_message)
         new_tokens = estimate_context_tokens(retained, model)
         if new_tokens >= message_tokens:
+            print(f"[L3] 压缩后消息约 {new_tokens} Token，未低于压缩前的 {message_tokens} Token，保留原消息。")
             return messages
 
         archive_index[:] = new_index
         committed = True
+        archive_ids = ", ".join(archive_id for archive_id, _ in saved_rounds)
+        print(f"[L3] 压缩完成，已归档 {archive_ids}，消息 Token 估值 {message_tokens} → {new_tokens}。")
         return retained
     except Exception as error:
         logger.warning("[L3] 压缩失败，保留原消息：%s", error)
