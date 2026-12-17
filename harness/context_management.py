@@ -25,9 +25,69 @@ from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 from tools.filesystem.common import ToolError, safe_path
+from tools.todo_write import TodoItem
 
 logger = logging.getLogger(__name__)
 SUMMARY_NAME = "context_summary"
+TODO_STATE_NAME = "todo_state"
+
+
+def update_todo_state(messages: list[BaseMessage], todos: list[TodoItem]) -> None:
+    """写入最新清单，保持工具请求和结果所在的完整轮次。"""
+    snapshot = HumanMessage(content=json.dumps(todos, ensure_ascii=False), name=TODO_STATE_NAME)
+    for index, message in enumerate(messages[2:], start=2):
+        if isinstance(message, HumanMessage) and message.name == TODO_STATE_NAME:
+            messages[index] = snapshot
+            break
+        if isinstance(message, AIMessage):
+            messages.insert(index, snapshot)
+            break
+    else:
+        messages.append(snapshot)
+
+    print(f"[TodoWrite] 清单已更新，共 {len(todos)} 项。")
+    status_labels = {"pending": "待办", "in_progress": "进行中", "completed": "已完成"}
+    for item in todos:
+        print(f"  [{status_labels[item['status']]}] {item['id']}. {item['content']}")
+
+
+def _prepare_task_dir(task_dir: Path) -> tuple[Path, Path]:
+    """创建并校验任务目录，返回工程根目录和任务目录。"""
+    task_dir = task_dir.absolute()
+    # Windows 临时目录可能使用短路径。只规范化工程根，保留子目录供链接检查。
+    repo_root = task_dir.parent.parent.resolve()
+    runtime_dir = repo_root / task_dir.parent.name
+    task_dir = runtime_dir / task_dir.name
+    # 逐层创建并校验目录，避免通过预先放置的链接跑到工程目录之外。
+    for directory in (runtime_dir, task_dir):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        safe_path(repo_root, directory)
+    return repo_root, task_dir
+
+
+def _write_text_atomically(path: Path, content: str) -> None:
+    """在同一目录写完临时文件后替换目标文件。"""
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
+            temporary = Path(stream.name)
+            stream.write(content)
+        temporary.replace(path)
+    finally:
+        if temporary is not None:
+            with suppress(OSError):
+                temporary.unlink(missing_ok=True)
+
+
+def save_todos(task_dir: Path, todos: list[TodoItem]) -> None:
+    """把最新的完整清单覆盖写入本次任务目录的 todos.json。"""
+    repo_root, task_dir = _prepare_task_dir(task_dir)
+    path = task_dir / "todos.json"
+    # 首次写入时文件尚未创建，后续仍要检查已有文件的路径。
+    with suppress(FileNotFoundError):
+        safe_path(repo_root, path)
+    content = json.dumps(todos, ensure_ascii=False, indent=2) + "\n"
+    _write_text_atomically(path, content)
 
 
 def save_tool_result(task_dir: Path, content: str) -> str:
@@ -37,16 +97,10 @@ def save_tool_result(task_dir: Path, content: str) -> str:
 
 def _save_archive(task_dir: Path, content: str, prefix: str) -> str:
     """工具结果和旧轮次共用同一个目录，按各自的前缀编号。"""
-    task_dir = task_dir.absolute()
-    # Windows 临时目录可能使用短路径。只规范化工程根，保留子目录供链接检查。
-    repo_root = task_dir.parent.parent.resolve()
-    runtime_dir = repo_root / task_dir.parent.name
-    task_dir = runtime_dir / task_dir.name
+    repo_root, task_dir = _prepare_task_dir(task_dir)
     results_dir = task_dir / "tool_results"
-    # 逐层创建并校验目录，避免通过预先放置的链接跑到工程目录之外。
-    for directory in (runtime_dir, task_dir, results_dir):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        safe_path(repo_root, directory)
+    results_dir.mkdir(mode=0o700, exist_ok=True)
+    safe_path(repo_root, results_dir)
 
     number = 1
     while True:
@@ -56,17 +110,7 @@ def _save_archive(task_dir: Path, content: str, prefix: str) -> str:
             break
         number += 1
 
-    # 先写临时文件，再改名，回读工具只会找到已写完的 JSON。
-    temporary = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=results_dir, delete=False) as stream:
-            temporary = Path(stream.name)
-            stream.write(content)
-        temporary.replace(archive_path)
-    finally:
-        if temporary is not None:
-            with suppress(OSError):
-                temporary.unlink(missing_ok=True)
+    _write_text_atomically(archive_path, content)
     return archive_id
 
 
@@ -160,16 +204,22 @@ def _archive_history(
     if archived_until == 0:
         return messages, failure
 
-    # 摘要放在系统提示和用户任务之后，轮次归档只处理 AIMessage 及其工具结果。
+    # 保留原始任务、摘要和待办状态，轮次归档只处理 AIMessage 及其工具结果。
     note = "早期轮次已归档。需要时用 read_archive 从 offset=0 读取，并按 next_offset 续读。\n"
     note += "\n".join(archive_index)
     retained = messages[:2]
     first_round_start = round_starts[0][0]
+    todo_state = None
     for message in messages[2:first_round_start]:
-        if isinstance(message, HumanMessage) and message.name == SUMMARY_NAME:
+        if not isinstance(message, HumanMessage):
+            continue
+        if message.name == SUMMARY_NAME:
             retained.append(message)
-            break
+        elif message.name == TODO_STATE_NAME:
+            todo_state = message
     retained.append(HumanMessage(content=note))
+    if todo_state is not None:
+        retained.append(todo_state)
     retained.extend(messages[archived_until:])
     return retained, failure
 

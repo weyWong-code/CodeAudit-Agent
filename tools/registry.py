@@ -1,4 +1,4 @@
-"""将文件系统、AST、LSP 和归档回读工具注册为 LangChain 工具。"""
+"""将文件系统、AST、LSP、归档回读和任务规划工具注册为 LangChain 工具。"""
 
 from pathlib import Path
 
@@ -18,9 +18,10 @@ from tools import ast, filesystem, lsp
 from tools.filesystem.common import ToolResult, project_root
 from tools.read_archive import MAX_ARCHIVE_PAGE_CHARS
 from tools.read_archive import read_archive as read_task_archive
+from tools.todo_write import todo_write
 
 """
-根据目前 registry.py 中的12个工具，可以按照文件查找、语法分析、语义关系分析三个层次来理解。
+其中 12 个代码分析工具覆盖文件查找、语法分析和语义关系分析。
 文件类：核心作用：找到代码、读取代码。     代码在哪里？写了什么？
 AST类：核心作用：理解代码由什么组成，代码树。    代码是什么结构？
 LSP类：核心作用：理解代码之间的关系，语义调用链路分析   代码之间是什么关系？
@@ -32,7 +33,7 @@ def build_tools(
     task_dir: Path | None = None,
     archive_result_max_chars: int | None = None,
 ) -> list[BaseTool]:
-    """绑定项目根目录和可选的任务归档目录，返回 13 个 LangChain 工具。"""
+    """绑定项目根目录和可选的任务归档目录，返回 14 个 LangChain 工具。"""
     # 包装函数从外层读取授权目录，工具参数只声明模型可以填写的字段。
     authorized_root = project_root(root)
 
@@ -227,7 +228,7 @@ def build_tools(
         list_files, read_file, glob_files, grep_code, project_stats,
         parse_ast, extract_symbols, query_ast,
         find_definition, find_references, find_implementation, workspace_symbols,
-        read_archive,
+        read_archive, todo_write,
     ]
 
 
@@ -243,7 +244,7 @@ if __name__ == "__main__":
         "list_files", "read_file", "glob_files", "grep_code", "project_stats",
         "parse_ast", "extract_symbols", "query_ast",
         "find_definition", "find_references", "find_implementation", "workspace_symbols",
-        "read_archive",
+        "read_archive", "todo_write",
     }
     tools_by_name = {}
     for registered_tool in registered_tools:
@@ -255,7 +256,7 @@ if __name__ == "__main__":
         print(json.dumps(schema, ensure_ascii=False, indent=2))
         assert "root" not in schema["properties"], f"{registered_tool.name} 暴露了 root 参数"
 
-    assert len(registered_tools) == 13 and set(tools_by_name) == expected_names, "工具注册不完整"
+    assert len(registered_tools) == 14 and set(tools_by_name) == expected_names, "工具注册不完整"
     assert set(tools_by_name["read_archive"].args) == {"archive_id", "offset", "limit"}
     print("注册验证通过，所有工具的 Schema 均不包含 root 参数。")
 
