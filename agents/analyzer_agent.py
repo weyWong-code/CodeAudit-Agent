@@ -26,6 +26,7 @@ from harness.context_management import (
     estimate_tools_tokens,
     prepare_tool_result,
     record_model_usage,
+    remind_todo_progress,
     save_todos,
     trim_message_history,
     update_todo_state,
@@ -70,17 +71,17 @@ SYSTEM_PROMPT = """
 """
 
 DEFAULT_TASK = """
-全面分析当前项目。先制定任务计划，再逐步分析项目结构、技术栈、核心业务逻辑、程序入口和关键调用关系。
-根据实际执行情况及时更新任务进度,最后输出完整的项目分析报告。
+简单分析当前项目。先制定任务计划，然后只分析项目用到的技术栈，最后输出项目分析报告。
 """
 
 # 超时限制
-DEFAULT_MAX_ROUNDS = 30
+DEFAULT_MAX_ROUNDS = 50
 DEFAULT_MAX_TOTAL_TOKENS = 1000000
 DEFAULT_MAX_EXECUTION_TIME = 300
 MAX_MODEL_RETRIES = 2
 MODEL_RETRY_DELAY = 2
 MAX_TOOL_RESULT_CHARS = 2000
+TODO_REMINDER_ROUNDS = 20
 
 HOOKS: dict[str, list[Callable[..., ToolMessage | None]]] = {
     "PreToolUse": [],
@@ -140,6 +141,7 @@ def analyze_project(
     # 总耗时从开始准备工具和模型算起，Token 只累计模型实际返回的数值。
     task_started_at = time.perf_counter()
     usage_totals: dict[str, int] = {}
+    active_round: int | None = None
 
     try:
         if max_rounds < 1:
@@ -173,6 +175,7 @@ def analyze_project(
 
         messages: list[BaseMessage] = [SystemMessage(content=SYSTEM_PROMPT), HumanMessage(content=task)]
         archive_index: list[str] = []
+        rounds_since_todo = 0
         model_context_window = int(os.getenv("MODEL_CONTEXT_WINDOW", "128000"))
         compact_ratio = float(os.getenv("CONTEXT_COMPACT_RATIO", "0.7"))
         compact_threshold = int(model_context_window * compact_ratio) #上下文的70%做为压缩的阈值
@@ -182,6 +185,9 @@ def analyze_project(
         # ===开启Agent Loop循环
         # ①最大20轮数限制
         for round_number in range(1, max_rounds + 1):
+            active_round = round_number
+            print(f"\n--- 第 {round_number} 轮开始执行 ---")
+
             # L2消息层面裁剪
             if time.perf_counter() < deadline:
                 messages = trim_message_history(messages, task_dir, archive_index)
@@ -206,6 +212,12 @@ def analyze_project(
                         print(f"终止原因：{reason}")
                         return f"任务未完成：{reason}"
 
+            request_messages = messages
+            if rounds_since_todo >= TODO_REMINDER_ROUNDS and time.perf_counter() < deadline:
+                # 提醒只加入本轮请求，旧轮次的消息仍按原来的方式归档。
+                request_messages = remind_todo_progress(messages, round_number)
+                rounds_since_todo = 0
+
             # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
             model_started_at = time.perf_counter()
             try:
@@ -219,7 +231,7 @@ def analyze_project(
                         return f"任务未完成：{reason}"
 
                     try:
-                        response: AIMessage = model_with_tools.invoke(messages, timeout=remaining_time)
+                        response: AIMessage = model_with_tools.invoke(request_messages, timeout=remaining_time)
                         break
                     except Exception as error:
                         # OpenAI 兼容服务可能同时返回 HTTP 状态和业务错误码。
@@ -246,11 +258,11 @@ def analyze_project(
                         return f"任务未完成：{reason}"
             finally:
                 model_elapsed = time.perf_counter() - model_started_at
-                print(f"第 {round_number} 轮模型耗时：{model_elapsed:.3f} 秒")
+                print(f"\n第 {round_number} 轮模型耗时：{model_elapsed:.3f} 秒")
 
             # 保留模型的原始 AIMessage，下一轮需要对照其中的工具调用编号。
             messages.append(response)
-            print(f"\n第 {round_number} 轮模型响应：", response.content)
+            print(f"第 {round_number} 轮模型响应：", response.content)
 
             # 模型没有返回的用量显示为未知，真实的 0 Token 仍然照常统计。
             record_model_usage(response, usage_totals)
@@ -279,6 +291,7 @@ def analyze_project(
                 break
 
             # 执行工具过程
+            todo_updated = False
             for tool_call in tool_calls:
                 tool_name = tool_call["name"]
                 tool_args = tool_call["args"]
@@ -314,6 +327,7 @@ def analyze_project(
                         todos = tool_result["data"]
                         save_todos(task_dir, todos)
                         update_todo_state(messages, todos)
+                        todo_updated = True
                         tool_result = success({"message": "清单已更新"})
                 except Exception as error:
                     tool_result = {"success": False, "error": str(error)}
@@ -331,6 +345,9 @@ def analyze_project(
                 tool_message = ToolMessage(content=result_json, tool_call_id=call_id, name=tool_name)
                 messages.append(tool_message)
 
+            # 所有工具处理完才计一轮，只有成功写入清单才把计数清零。
+            rounds_since_todo = 0 if todo_updated else rounds_since_todo + 1
+
             # 本轮工具结果全部写入后，用和 L3 相同的口径估算上下文。
             message_tokens_after_tools = estimate_context_tokens(messages, model)
             context_tokens_after_tools = message_tokens_after_tools + tools_schema_tokens
@@ -339,11 +356,16 @@ def analyze_project(
                 f"（消息 {message_tokens_after_tools:,} + 工具 Schema {tools_schema_tokens:,}，"
                 f"L3 阈值 {compact_threshold:,}）"
             )
+            print(f"--- 第 {round_number} 轮执行结束 ---")
+            active_round = None
 
         reason = f"已达到 {max_rounds} 轮上限，模型尚未给出最终回答。"
         print(f"终止原因：{reason}")
         return f"任务未完成：{reason}"
     finally:
+        # 提前返回或异常退出时，补上当前轮次的结束标记。
+        if active_round is not None:
+            print(f"--- 第 {active_round} 轮执行结束 ---")
         # 正常回答、达到轮数上限或异常退出时，都从这里打印汇总。
         task_elapsed = time.perf_counter() - task_started_at
         print(
@@ -377,7 +399,7 @@ if __name__ == "__main__":
 
     # 调试自己的项目时，替换这个示例目录。
     # root = REPO_ROOT / "examples" / "lsp" / "java_project"
-    root = Path(r"D:\utils\agent\JQ_learn")
+    root = Path(r"D:\utils\agent\test-shop-project")
     try:
         answer = analyze_project(root)
         print("\n__main__最终回答")

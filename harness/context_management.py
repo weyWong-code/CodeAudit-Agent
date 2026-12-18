@@ -46,9 +46,41 @@ def update_todo_state(messages: list[BaseMessage], todos: list[TodoItem]) -> Non
         messages.append(snapshot)
 
     print(f"[TodoWrite] 清单已更新，共 {len(todos)} 项。")
+    _print_todos(todos)
+
+
+def _print_todos(todos: list[TodoItem]) -> None:
+    """逐项打印清单及状态。"""
     status_labels = {"pending": "待办", "in_progress": "进行中", "completed": "已完成"}
     for item in todos:
         print(f"  [{status_labels[item['status']]}] {item['id']}. {item['content']}")
+
+
+def _get_current_todos(messages: list[BaseMessage]) -> list[TodoItem]:
+    """从历史轮次之前读取最新的待办清单。"""
+    for message in messages[2:]:
+        if isinstance(message, AIMessage):
+            break
+        if isinstance(message, HumanMessage) and message.name == TODO_STATE_NAME:
+            return json.loads(message.content)
+    return []
+
+
+def remind_todo_progress(messages: list[BaseMessage], round_number: int) -> list[BaseMessage]:
+    """有未完成事项时，将进度提醒加入本轮请求。"""
+    todos = _get_current_todos(messages)
+    if all(item["status"] == "completed" for item in todos):
+        return messages
+
+    print(f"[TodoWrite] 第 {round_number} 轮提醒模型核对进度。")
+    reminder = HumanMessage(
+        name="todo_reminder",
+        content=(
+            "请根据已有分析成果核对任务清单。有实际进度变化时，调用 todo_write 更新清单。"
+            "不要因本提醒重复执行已完成的工作。已有信息足以回答时，请正常结束任务。"
+        ),
+    )
+    return messages + [reminder]
 
 
 def _prepare_task_dir(task_dir: Path) -> tuple[Path, Path]:
