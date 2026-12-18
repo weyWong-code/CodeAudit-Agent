@@ -14,6 +14,7 @@ if __name__ == "__main__" and not __package__:
 
 from langchain_core.tools import BaseTool, tool
 
+from harness.skills import discover_skills, load_skill as read_skill
 from tools import ast, filesystem, lsp
 from tools.filesystem.common import ToolResult, project_root
 from tools.read_archive import MAX_ARCHIVE_PAGE_CHARS
@@ -32,10 +33,12 @@ def build_tools(
     *,
     task_dir: Path | None = None,
     archive_result_max_chars: int | None = None,
+    skills: dict[str, str] | None = None,
 ) -> list[BaseTool]:
-    """绑定项目根目录和可选的任务归档目录，返回 14 个 LangChain 工具。"""
+    """绑定项目根目录、任务归档目录和技能索引，返回 15 个 LangChain 工具。"""
     # 包装函数从外层读取授权目录，工具参数只声明模型可以填写的字段。
     authorized_root = project_root(root)
+    skill_catalog = discover_skills() if skills is None else skills
 
     # 文件类
     @tool(parse_docstring=True)
@@ -224,11 +227,22 @@ def build_tools(
         """
         return read_task_archive(task_dir, archive_id, offset, limit, max_result_chars=archive_result_max_chars)
 
+    @tool(parse_docstring=True)
+    def load_skill(skill_name: str) -> ToolResult:
+        """需要某项分析或报告指导时，按名称读取系统提示中列出的技能。
+
+        返回所选技能的完整 Markdown。先根据描述选择相关技能，需要回看时可再次调用。
+
+        Args:
+            skill_name: 系统提示中列出的技能名称，例如 project-analysis。
+        """
+        return read_skill(skill_name, skill_catalog)
+
     return [
         list_files, read_file, glob_files, grep_code, project_stats,
         parse_ast, extract_symbols, query_ast,
         find_definition, find_references, find_implementation, workspace_symbols,
-        read_archive, todo_write,
+        read_archive, todo_write, load_skill,
     ]
 
 
@@ -244,7 +258,7 @@ if __name__ == "__main__":
         "list_files", "read_file", "glob_files", "grep_code", "project_stats",
         "parse_ast", "extract_symbols", "query_ast",
         "find_definition", "find_references", "find_implementation", "workspace_symbols",
-        "read_archive", "todo_write",
+        "read_archive", "todo_write", "load_skill",
     }
     tools_by_name = {}
     for registered_tool in registered_tools:
@@ -256,8 +270,9 @@ if __name__ == "__main__":
         print(json.dumps(schema, ensure_ascii=False, indent=2))
         assert "root" not in schema["properties"], f"{registered_tool.name} 暴露了 root 参数"
 
-    assert len(registered_tools) == 14 and set(tools_by_name) == expected_names, "工具注册不完整"
+    assert len(registered_tools) == 15 and set(tools_by_name) == expected_names, "工具注册不完整"
     assert set(tools_by_name["read_archive"].args) == {"archive_id", "offset", "limit"}
+    assert set(tools_by_name["load_skill"].args) == {"skill_name"}
     print("注册验证通过，所有工具的 Schema 均不包含 root 参数。")
 
     arguments = {"path": "pyproject.toml", "end_line": 2}
