@@ -1,4 +1,4 @@
-"""将文件系统、AST、LSP、归档回读和任务规划工具注册为 LangChain 工具。"""
+"""将代码分析、归档回读、任务规划、技能和项目记忆注册为 LangChain 工具。"""
 
 from pathlib import Path
 
@@ -14,6 +14,7 @@ if __name__ == "__main__" and not __package__:
 
 from langchain_core.tools import BaseTool, tool
 
+from harness import memory
 from harness.skills import discover_skills, load_skill as read_skill
 from tools import ast, filesystem, lsp
 from tools.filesystem.common import ToolResult, project_root
@@ -35,7 +36,7 @@ def build_tools(
     archive_result_max_chars: int | None = None,
     skills: dict[str, str] | None = None,
 ) -> list[BaseTool]:
-    """绑定项目根目录、任务归档目录和技能索引，返回 15 个 LangChain 工具。"""
+    """绑定项目根目录、任务归档目录和技能索引，返回 17 个 LangChain 工具。"""
     # 包装函数从外层读取授权目录，工具参数只声明模型可以填写的字段。
     authorized_root = project_root(root)
     skill_catalog = discover_skills() if skills is None else skills
@@ -238,11 +239,36 @@ def build_tools(
         """
         return read_skill(skill_name, skill_catalog)
 
+    @tool(parse_docstring=True)
+    def read_memory(memory_name: str) -> ToolResult:
+        """按需读取当前项目已保存的长期记忆，返回指定分类的 Markdown 正文。
+
+        历史知识可能过期，重要结论需要结合当前源码核实。
+
+        Args:
+            memory_name: 记忆分类，可选 overview（项目概况）、architecture（架构）、business（业务）。
+        """
+        return memory.read_memory(authorized_root, memory_name)
+
+    @tool(parse_docstring=True)
+    def write_memory(memory_name: str, content: str) -> ToolResult:
+        """保存当前项目中已确认、值得长期复用的知识，成功后返回保存提示。
+
+        不存在则创建，存在则覆盖。
+        更新已有记忆前，先调用 read_memory 读取原文，
+        保留仍然有效的信息，合并新知识，修正过期内容。
+
+        Args:
+            memory_name: 记忆分类，可选 overview（项目概况）、architecture（架构）、business（业务）。
+            content: 该分类的完整 Markdown 正文，保留关键文件和符号依据，省略 YAML 文件头。
+        """
+        return memory.write_memory(authorized_root, memory_name, content)
+
     return [
         list_files, read_file, glob_files, grep_code, project_stats,
         parse_ast, extract_symbols, query_ast,
         find_definition, find_references, find_implementation, workspace_symbols,
-        read_archive, todo_write, load_skill,
+        read_archive, todo_write, load_skill, read_memory, write_memory,
     ]
 
 
@@ -258,7 +284,7 @@ if __name__ == "__main__":
         "list_files", "read_file", "glob_files", "grep_code", "project_stats",
         "parse_ast", "extract_symbols", "query_ast",
         "find_definition", "find_references", "find_implementation", "workspace_symbols",
-        "read_archive", "todo_write", "load_skill",
+        "read_archive", "todo_write", "load_skill", "read_memory", "write_memory",
     }
     tools_by_name = {}
     for registered_tool in registered_tools:
@@ -270,9 +296,11 @@ if __name__ == "__main__":
         print(json.dumps(schema, ensure_ascii=False, indent=2))
         assert "root" not in schema["properties"], f"{registered_tool.name} 暴露了 root 参数"
 
-    assert len(registered_tools) == 15 and set(tools_by_name) == expected_names, "工具注册不完整"
+    assert len(registered_tools) == 17 and set(tools_by_name) == expected_names, "工具注册不完整"
     assert set(tools_by_name["read_archive"].args) == {"archive_id", "offset", "limit"}
     assert set(tools_by_name["load_skill"].args) == {"skill_name"}
+    assert set(tools_by_name["read_memory"].args) == {"memory_name"}
+    assert set(tools_by_name["write_memory"].args) == {"memory_name", "content"}
     print("注册验证通过，所有工具的 Schema 均不包含 root 参数。")
 
     arguments = {"path": "pyproject.toml", "end_line": 2}

@@ -262,7 +262,7 @@ def trim_message_history(
     """执行 L2，归档较早的完整轮次并保留最近 5 轮。"""
     first_round = len(archive_index) + 1
     saved_rounds = []
-    retained, failure = _archive_history(messages, task_dir, archive_index, 5, saved_rounds)
+    retained, failure = _archive_history(messages, task_dir, archive_index, 10, saved_rounds)
     for number, (archive_id, _) in enumerate(saved_rounds, first_round):
         print(f"[L2] 第 {number} 轮已归档：{archive_id}")
     if failure is not None:

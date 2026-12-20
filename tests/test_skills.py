@@ -40,7 +40,7 @@ def test_registry_loads_only_discovered_skills(tmp_path: Path, monkeypatch: Monk
     monkeypatch.setattr(skills, "SKILLS_DIR", skills_dir)
     tools = {tool.name: tool for tool in build_tools(tmp_path)}
     load_skill = tools["load_skill"]
-    assert len(tools) == 15
+    assert len(tools) == 17
     assert set(load_skill.tool_call_schema.model_json_schema()["properties"]) == {"skill_name"}
     expected = {"success": True, "data": {"name": "example", "content": content}, "error": None, "meta": {}}
     assert load_skill.invoke({"skill_name": "example"}) == expected

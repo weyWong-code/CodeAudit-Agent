@@ -2,6 +2,7 @@
 
 import logging
 from pathlib import Path
+from typing import BinaryIO
 
 import yaml
 
@@ -9,6 +10,21 @@ from tools.filesystem.common import ToolError, ToolResult, failure, safe_path, s
 
 logger = logging.getLogger(__name__)
 SKILLS_DIR = Path(__file__).resolve().parents[1] / "skills"
+
+
+def read_front_matter(source: BinaryIO) -> dict:
+    """读取技能和记忆共用的 YAML 文件头，读完时文件指针停在正文开头。"""
+    if source.readline().rstrip(b"\r\n") != b"---":
+        raise ValueError("缺少 YAML 开始分隔线。")
+    header = []
+    for line in source:
+        if line.rstrip(b"\r\n") == b"---":
+            metadata = yaml.safe_load(b"".join(header))
+            if not isinstance(metadata, dict):
+                raise ValueError("YAML 文件头应包含字段和值。")
+            return metadata
+        header.append(line)
+    raise ValueError("缺少 YAML 结束分隔线。")
 
 
 def discover_skills() -> dict[str, str]:
@@ -29,20 +45,9 @@ def discover_skills() -> dict[str, str]:
             if not path.is_file():
                 continue
 
-            # 只解析两个分隔线之间的 YAML，读到结束分隔线就停止。
-            header: list[bytes] = []
             with path.open("rb") as source:
-                if source.readline().rstrip(b"\r\n") != b"---":
-                    raise ValueError("缺少 YAML 开始分隔线。")
-                for line in source:
-                    if line.rstrip(b"\r\n") == b"---":
-                        break
-                    header.append(line)
-                else:
-                    raise ValueError("缺少 YAML 结束分隔线。")
-
-            metadata = yaml.safe_load(b"".join(header))
-            if not isinstance(metadata, dict) or metadata.get("name") != entry.name:
+                metadata = read_front_matter(source)
+            if metadata.get("name") != entry.name:
                 raise ValueError("技能名称必须与目录名一致。")
             description = metadata.get("description")
             if not isinstance(description, str) or not description.strip():
