@@ -360,7 +360,8 @@ def compact_context(
         if remaining_time <= 0:
             return messages
         print(f"[L3] 开始生成摘要，待压缩 {len(saved_rounds)} 轮，压缩前消息约 {message_tokens} Token。")
-        response = model.invoke(summary_messages, timeout=remaining_time)
+        # run_name 只用于标识追踪节点，摘要仍使用原来的模型、消息和剩余时间。
+        response = model.invoke(summary_messages, config={"run_name": "L3 Summary"}, timeout=remaining_time)
         record_model_usage(response, usage_totals)
 
         new_summary = response.text.strip()

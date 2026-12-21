@@ -32,6 +32,7 @@ from harness.context_management import (
     update_todo_state,
 )
 from harness.memory import discover_memories
+from harness.observability import trace_agent
 from harness.skills import discover_skills
 from tools.filesystem.common import success
 from tools.registry import build_tools
@@ -153,6 +154,7 @@ register_hook("PreToolUse", before_tool_use)
 register_hook("PostToolUse", after_tool_use)
 
 
+@trace_agent("AnalyzerAgent")
 def analyze_project(
     root: str | Path,
     task: str = DEFAULT_TASK,
