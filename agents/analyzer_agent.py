@@ -32,7 +32,7 @@ from harness.context_management import (
     update_todo_state,
 )
 from harness.memory import discover_memories
-from harness.observability import trace_agent
+from harness.observability import trace_agent, trace_round
 from harness.skills import discover_skills
 from tools.filesystem.common import success
 from tools.registry import build_tools
@@ -234,180 +234,181 @@ def analyze_project(
         # ===开启Agent Loop循环
         # ①最大20轮数限制
         for round_number in range(1, max_rounds + 1):
-            active_round = round_number
-            print(f"\n--- 第 {round_number} 轮开始执行 ---")
+            with trace_round(round_number):
+                active_round = round_number
+                print(f"\n--- 第 {round_number} 轮开始执行 ---")
 
-            # L2消息层面裁剪
-            if time.perf_counter() < deadline:
-                messages = trim_message_history(messages, task_dir, archive_index)
+                # L2消息层面裁剪
+                if time.perf_counter() < deadline:
+                    messages = trim_message_history(messages, task_dir, archive_index)
 
-            # L3语义层面压缩
-            if time.perf_counter() < deadline:
-                message_tokens = estimate_context_tokens(messages, model)
-                context_tokens = message_tokens + tools_schema_tokens
+                # L3语义层面压缩
+                if time.perf_counter() < deadline:
+                    message_tokens = estimate_context_tokens(messages, model)
+                    context_tokens = message_tokens + tools_schema_tokens
 
-                # 决定是否更新历史与摘要。未提交时继续用原请求。
-                if context_tokens >= compact_threshold:
-                    messages = compact_context(
-                        messages, task_dir, archive_index, model,
-                        message_tokens=message_tokens, deadline=deadline,
-                        usage_totals=usage_totals,
-                    )
+                    # 决定是否更新历史与摘要。未提交时继续用原请求。
+                    if context_tokens >= compact_threshold:
+                        messages = compact_context(
+                            messages, task_dir, archive_index, model,
+                            message_tokens=message_tokens, deadline=deadline,
+                            usage_totals=usage_totals,
+                        )
 
-                    # ② 检查主模型与摘要模型的累计用量。
-                    total_tokens = usage_totals.get("total", 0)
-                    if total_tokens >= max_total_tokens:
-                        reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
-                        print(f"终止原因：{reason}")
-                        return f"任务未完成：{reason}"
+                        # ② 检查主模型与摘要模型的累计用量。
+                        total_tokens = usage_totals.get("total", 0)
+                        if total_tokens >= max_total_tokens:
+                            reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
+                            print(f"终止原因：{reason}")
+                            return f"任务未完成：{reason}"
 
-            #提醒更新TodoWrite任务清单
-            request_messages = messages
-            if rounds_since_todo >= TODO_REMINDER_ROUNDS and time.perf_counter() < deadline:
-                # 提醒只加入本轮请求，旧轮次的消息仍按原来的方式归档。
-                request_messages = remind_todo_progress(messages, round_number)
-                rounds_since_todo = 0
+                #提醒更新TodoWrite任务清单
+                request_messages = messages
+                if rounds_since_todo >= TODO_REMINDER_ROUNDS and time.perf_counter() < deadline:
+                    # 提醒只加入本轮请求，旧轮次的消息仍按原来的方式归档。
+                    request_messages = remind_todo_progress(messages, round_number)
+                    rounds_since_todo = 0
 
-            # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
-            model_started_at = time.perf_counter()
-            try:
-                # 模型调用
-                for attempt in range(1, MAX_MODEL_RETRIES + 2):
-                    remaining_time = deadline - time.perf_counter()
-                    # ③ 最长耗时30秒限制-----）
-                    if remaining_time <= 0:
+                # 同一轮内使用同一组消息重试，模型耗时包含重试和等待。
+                model_started_at = time.perf_counter()
+                try:
+                    # 模型调用
+                    for attempt in range(1, MAX_MODEL_RETRIES + 2):
+                        remaining_time = deadline - time.perf_counter()
+                        # ③ 最长耗时30秒限制-----）
+                        if remaining_time <= 0:
+                            reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
+                            print(f"终止原因：{reason}")
+                            return f"任务未完成：{reason}"
+
+                        try:
+                            response: AIMessage = model_with_tools.invoke(request_messages, timeout=remaining_time)
+                            break
+                        except Exception as error:
+                            # OpenAI 兼容服务可能同时返回 HTTP 状态和业务错误码。
+                            status = getattr(error, "status_code", None)
+                            code = getattr(error, "code", None)
+                            error_detail = str(error) or type(error).__name__
+                            if status in (400, 401, 403, 404, 422) or code in (
+                                "invalid_api_key", "model_not_found", "invalid_request_error", "invalid_parameter",
+                            ):
+                                reason = f"模型请求失败，无法重试：{error_detail}"
+                            elif attempt > MAX_MODEL_RETRIES:
+                                reason = f"模型调用失败，已用完 {MAX_MODEL_RETRIES} 次重试：{error_detail}"
+                            elif deadline - time.perf_counter() <= MODEL_RETRY_DELAY:
+                                reason = f"剩余运行时间不足以等待重试：{error_detail}"
+                            else:
+                                print(
+                                    f"第 {round_number} 轮模型调用失败：{error_detail}。"
+                                    f"{MODEL_RETRY_DELAY} 秒后进行第 {attempt}/{MAX_MODEL_RETRIES} 次重试。"
+                                )
+                                time.sleep(MODEL_RETRY_DELAY)
+                                continue
+
+                            print(f"终止原因：{reason}")
+                            return f"任务未完成：{reason}"
+                finally:
+                    model_elapsed = time.perf_counter() - model_started_at
+                    print(f"\n第 {round_number} 轮模型耗时：{model_elapsed:.3f} 秒")
+
+                # 保留模型的原始 AIMessage，下一轮需要对照其中的工具调用编号。
+                messages.append(response)
+                print(f"第 {round_number} 轮模型响应：", response.content)
+
+                # 模型没有返回的用量显示为未知，真实的 0 Token 仍然照常统计。
+                record_model_usage(response, usage_totals)
+                usage = response.usage_metadata or {}
+                input_tokens = usage.get("input_tokens")
+                output_tokens = usage.get("output_tokens")
+                round_total_tokens = usage.get("total_tokens")
+                print(
+                    f"第 {round_number} 轮 Token："
+                    f"输入 {input_tokens if input_tokens is not None else '未知'}，"
+                    f"输出 {output_tokens if output_tokens is not None else '未知'}，"
+                    f"总计 {round_total_tokens if round_total_tokens is not None else '未知'}"
+                )
+
+                tool_calls = response.tool_calls
+                if not tool_calls:
+                    return response.text
+
+                # 主任务-② 检查主模型与摘要模型的累计用量。
+                total_tokens = usage_totals.get("total", 0)
+                if total_tokens >= max_total_tokens:
+                    reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
+                    print(f"终止原因：{reason}")
+                    return f"任务未完成：{reason}"
+                if round_number == max_rounds:
+                    break
+
+                # 执行工具过程
+                todo_updated = False
+                for tool_call in tool_calls:
+                    tool_name = tool_call["name"]
+                    tool_args = tool_call["args"]
+                    call_id = tool_call["id"]
+                    if not call_id:
+                        raise ValueError(f"模型请求调用 {tool_name} 时缺少工具调用编号。")
+                    print("工具名称：", tool_name)
+                    print("工具参数：", tool_args)
+
+                    # 任一执行前钩子返回拒绝消息，就跳过后续钩子和工具执行。
+                    denied_message = None
+                    for hook in HOOKS["PreToolUse"]:
+                        denied_message = hook(tool_name, call_id, tools_by_name)
+                        if denied_message is not None:
+                            break
+                    if denied_message is not None:
+                        print("工具结果：", denied_message.content)
+                        messages.append(denied_message)
+                        continue
+
+                    # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
+                    tool_started_at = time.perf_counter()
+                    # 主任务-③ 最长耗时30秒限制------3）
+                    if tool_started_at >= deadline:
                         reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
                         print(f"终止原因：{reason}")
                         return f"任务未完成：{reason}"
 
                     try:
-                        response: AIMessage = model_with_tools.invoke(request_messages, timeout=remaining_time)
-                        break
+                        selected_tool = tools_by_name[tool_name]
+                        tool_result = selected_tool.invoke(tool_args)
+                        if tool_name == "todo_write" and tool_result["success"]:
+                            todos = tool_result["data"]
+                            save_todos(task_dir, todos)
+                            update_todo_state(messages, todos)
+                            todo_updated = True
+                            tool_result = success({"message": "清单已更新"})
                     except Exception as error:
-                        # OpenAI 兼容服务可能同时返回 HTTP 状态和业务错误码。
-                        status = getattr(error, "status_code", None)
-                        code = getattr(error, "code", None)
-                        error_detail = str(error) or type(error).__name__
-                        if status in (400, 401, 403, 404, 422) or code in (
-                            "invalid_api_key", "model_not_found", "invalid_request_error", "invalid_parameter",
-                        ):
-                            reason = f"模型请求失败，无法重试：{error_detail}"
-                        elif attempt > MAX_MODEL_RETRIES:
-                            reason = f"模型调用失败，已用完 {MAX_MODEL_RETRIES} 次重试：{error_detail}"
-                        elif deadline - time.perf_counter() <= MODEL_RETRY_DELAY:
-                            reason = f"剩余运行时间不足以等待重试：{error_detail}"
-                        else:
-                            print(
-                                f"第 {round_number} 轮模型调用失败：{error_detail}。"
-                                f"{MODEL_RETRY_DELAY} 秒后进行第 {attempt}/{MAX_MODEL_RETRIES} 次重试。"
-                            )
-                            time.sleep(MODEL_RETRY_DELAY)
-                            continue
+                        tool_result = {"success": False, "error": str(error)}
 
-                        print(f"终止原因：{reason}")
-                        return f"任务未完成：{reason}"
-            finally:
-                model_elapsed = time.perf_counter() - model_started_at
-                print(f"\n第 {round_number} 轮模型耗时：{model_elapsed:.3f} 秒")
+                    tool_elapsed = time.perf_counter() - tool_started_at
+                    print(f"工具 {tool_name} 耗时：{tool_elapsed:.3f} 秒")
+                    for hook in HOOKS["PostToolUse"]:
+                        hook(tool_name, call_id, tool_result["success"])
 
-            # 保留模型的原始 AIMessage，下一轮需要对照其中的工具调用编号。
-            messages.append(response)
-            print(f"第 {round_number} 轮模型响应：", response.content)
+                    # 根据 L1 的字符预算裁剪回传给模型的工具结果。
+                    result_json = prepare_tool_result(tool_result, task_dir, MAX_TOOL_RESULT_CHARS, tool_name=tool_name)
+                    print("工具结果：", result_json)
 
-            # 模型没有返回的用量显示为未知，真实的 0 Token 仍然照常统计。
-            record_model_usage(response, usage_totals)
-            usage = response.usage_metadata or {}
-            input_tokens = usage.get("input_tokens")
-            output_tokens = usage.get("output_tokens")
-            round_total_tokens = usage.get("total_tokens")
-            print(
-                f"第 {round_number} 轮 Token："
-                f"输入 {input_tokens if input_tokens is not None else '未知'}，"
-                f"输出 {output_tokens if output_tokens is not None else '未知'}，"
-                f"总计 {round_total_tokens if round_total_tokens is not None else '未知'}"
-            )
+                    # 每个 ToolMessage 都使用原调用的 id，模型才能把结果和对应的请求配对。
+                    tool_message = ToolMessage(content=result_json, tool_call_id=call_id, name=tool_name)
+                    messages.append(tool_message)
 
-            tool_calls = response.tool_calls
-            if not tool_calls:
-                return response.text
+                # 所有工具处理完才计一轮，只有成功写入清单才把计数清零。
+                rounds_since_todo = 0 if todo_updated else rounds_since_todo + 1
 
-            # 主任务-② 检查主模型与摘要模型的累计用量。
-            total_tokens = usage_totals.get("total", 0)
-            if total_tokens >= max_total_tokens:
-                reason = f"已达到 {max_total_tokens} Token 上限（已知用量 {total_tokens}）。"
-                print(f"终止原因：{reason}")
-                return f"任务未完成：{reason}"
-            if round_number == max_rounds:
-                break
-
-            # 执行工具过程
-            todo_updated = False
-            for tool_call in tool_calls:
-                tool_name = tool_call["name"]
-                tool_args = tool_call["args"]
-                call_id = tool_call["id"]
-                if not call_id:
-                    raise ValueError(f"模型请求调用 {tool_name} 时缺少工具调用编号。")
-                print("工具名称：", tool_name)
-                print("工具参数：", tool_args)
-
-                # 任一执行前钩子返回拒绝消息，就跳过后续钩子和工具执行。
-                denied_message = None
-                for hook in HOOKS["PreToolUse"]:
-                    denied_message = hook(tool_name, call_id, tools_by_name)
-                    if denied_message is not None:
-                        break
-                if denied_message is not None:
-                    print("工具结果：", denied_message.content)
-                    messages.append(denied_message)
-                    continue
-
-                # 同一轮的工具按返回顺序执行，一个工具出错也会向模型回报结果。
-                tool_started_at = time.perf_counter()
-                # 主任务-③ 最长耗时30秒限制------3）
-                if tool_started_at >= deadline:
-                    reason = f"已达到 {max_execution_time:g} 秒运行时间上限。"
-                    print(f"终止原因：{reason}")
-                    return f"任务未完成：{reason}"
-
-                try:
-                    selected_tool = tools_by_name[tool_name]
-                    tool_result = selected_tool.invoke(tool_args)
-                    if tool_name == "todo_write" and tool_result["success"]:
-                        todos = tool_result["data"]
-                        save_todos(task_dir, todos)
-                        update_todo_state(messages, todos)
-                        todo_updated = True
-                        tool_result = success({"message": "清单已更新"})
-                except Exception as error:
-                    tool_result = {"success": False, "error": str(error)}
-
-                tool_elapsed = time.perf_counter() - tool_started_at
-                print(f"工具 {tool_name} 耗时：{tool_elapsed:.3f} 秒")
-                for hook in HOOKS["PostToolUse"]:
-                    hook(tool_name, call_id, tool_result["success"])
-
-                # 根据 L1 的字符预算裁剪回传给模型的工具结果。
-                result_json = prepare_tool_result(tool_result, task_dir, MAX_TOOL_RESULT_CHARS, tool_name=tool_name)
-                print("工具结果：", result_json)
-
-                # 每个 ToolMessage 都使用原调用的 id，模型才能把结果和对应的请求配对。
-                tool_message = ToolMessage(content=result_json, tool_call_id=call_id, name=tool_name)
-                messages.append(tool_message)
-
-            # 所有工具处理完才计一轮，只有成功写入清单才把计数清零。
-            rounds_since_todo = 0 if todo_updated else rounds_since_todo + 1
-
-            # 本轮工具结果全部写入后，用和 L3 相同的口径估算上下文。
-            message_tokens_after_tools = estimate_context_tokens(messages, model)
-            context_tokens_after_tools = message_tokens_after_tools + tools_schema_tokens
-            print(
-                f"第 {round_number} 轮执行结后上下文估算：{context_tokens_after_tools:,} Token"
-                f"（消息 {message_tokens_after_tools:,} + 工具 Schema {tools_schema_tokens:,}，"
-                f"L3 阈值 {compact_threshold:,}）"
-            )
-            print(f"--- 第 {round_number} 轮执行结束 ---")
-            active_round = None
+                # 本轮工具结果全部写入后，用和 L3 相同的口径估算上下文。
+                message_tokens_after_tools = estimate_context_tokens(messages, model)
+                context_tokens_after_tools = message_tokens_after_tools + tools_schema_tokens
+                print(
+                    f"第 {round_number} 轮执行结后上下文估算：{context_tokens_after_tools:,} Token"
+                    f"（消息 {message_tokens_after_tools:,} + 工具 Schema {tools_schema_tokens:,}，"
+                    f"L3 阈值 {compact_threshold:,}）"
+                )
+                print(f"--- 第 {round_number} 轮执行结束 ---")
+                active_round = None
 
         reason = f"已达到 {max_rounds} 轮上限，模型尚未给出最终回答。"
         print(f"终止原因：{reason}")

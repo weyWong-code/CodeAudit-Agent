@@ -83,7 +83,9 @@ def test_todo_state_updates_only_after_disk_write(tmp_path, monkeypatch):
     assert list(task_dir.iterdir()) == [todo_file]
 
 
-def test_todo_state_survives_l2_and_l3(tmp_path):
+def test_todo_state_survives_l2_and_l3(tmp_path, monkeypatch):
+    trace_event = Mock()
+    monkeypatch.setattr(context_management, "trace_event", trace_event)
     task_dir = tmp_path / ".runtime" / "todo-test"
     todos: list[TodoItem] = [{"id": "1", "content": "Check the entry point", "status": "in_progress"}]
     messages = [
@@ -93,7 +95,8 @@ def test_todo_state_survives_l2_and_l3(tmp_path):
     ]
     context_management.update_todo_state(messages, todos)
     snapshot = messages[3]
-    for number in range(1, 7):
+    # 当前 L2 窗口为 10 轮，第 11 轮结束后才会归档第一轮。
+    for number in range(1, 12):
         call_id = f"call-{number}"
         messages.append(AIMessage(content="", tool_calls=[
             {"name": "project_stats", "args": {}, "id": call_id},
@@ -103,7 +106,7 @@ def test_todo_state_survives_l2_and_l3(tmp_path):
     archive_index = []
     trimmed = context_management.trim_message_history(messages, task_dir, archive_index)
     assert len(archive_index) == 1
-    assert sum(isinstance(message, AIMessage) for message in trimmed) == 5
+    assert sum(isinstance(message, AIMessage) for message in trimmed) == 10
     assert trimmed[4] is snapshot
 
     invoke = Mock(return_value=AIMessage(content="Updated summary"))
@@ -119,7 +122,13 @@ def test_todo_state_survives_l2_and_l3(tmp_path):
     )
     summary_input = json.loads(invoke.call_args.args[0][1].content)
     assert summary_input["previous_summary"] == "Previous summary"
-    assert len(archive_index) == 4
+    assert len(archive_index) == 9
+    # L3 归档了另 8 轮，但只有第一次归档属于 L2。
+    trace_event.assert_called_once_with(
+        "L2 History Trim",
+        before={"before_rounds": 11},
+        after={"after_rounds": 10, "archived_rounds": 1, "archive_ids": ["history_001"]},
+    )
     assert sum(isinstance(message, AIMessage) for message in compacted) == 2
     assert compacted[2].name == "context_summary"
     assert compacted[2].content == "Updated summary"

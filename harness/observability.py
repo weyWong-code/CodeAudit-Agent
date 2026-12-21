@@ -2,8 +2,9 @@
 
 import logging
 import os
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from functools import wraps
 from inspect import signature
 from typing import Any
@@ -13,6 +14,40 @@ from langfuse import Langfuse, get_client
 from langfuse.langchain import CallbackHandler
 
 logger = logging.getLogger(__name__)
+# 只在已开启追踪的任务上下文中使用客户端，独立调用工具时不产生零散的 Trace。
+_task_client: ContextVar[Langfuse | None] = ContextVar("task_client", default=None)
+
+
+@contextmanager
+def trace_round(round_number: int) -> Iterator[None]:
+    """为当前轮次创建 Span，轮内模型、工具和事件自动挂在它下面。"""
+    client = _task_client.get()
+    with ExitStack() as stack:
+        if client is not None:
+            try:
+                stack.enter_context(client.start_as_current_observation(
+                    name=f"Round {round_number}", as_type="span", metadata={"round_number": round_number},
+                ))
+            except Exception as error:
+                logger.warning("Langfuse 创建轮次节点失败：%s", error)
+        # 只执行一次循环体，提前返回、跳出循环或抛出异常时也会关闭本轮节点。
+        yield
+
+
+def trace_event(name: str, before: dict[str, Any], after: dict[str, Any]) -> None:
+    """在 Preview 中分开展示裁剪前后的统计，同时保留原有 Metadata。"""
+    client = _task_client.get()
+    if client is None:
+        return
+    try:
+        client.create_event(
+            name=name,
+            input=before,
+            output=after,
+            metadata={**before, **after},
+        )
+    except Exception as error:
+        logger.warning("Langfuse 记录事件 %s 失败：%s", name, error)
 
 
 def _flush(client: Langfuse) -> None:
@@ -52,6 +87,7 @@ def trace_agent(name: str) -> Callable:
                     # LangChain 的模型和工具都会继承当前任务的回调，任务结束后自动恢复。
                     config = merge_configs(ensure_config(), {"callbacks": [CallbackHandler()]})
                     context = stack.enter_context(set_config_context(config))
+                    context.run(_task_client.set, client)
                     print(f"[Langfuse] {name} Trace ID：{root.trace_id}")
                 except Exception as error:
                     logger.warning("Langfuse 初始化失败，本次跳过追踪：%s", error)

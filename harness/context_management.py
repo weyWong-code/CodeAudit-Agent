@@ -24,6 +24,7 @@ from langchain_core.messages import (
 from langchain_core.tools import BaseTool
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
+from harness.observability import trace_event
 from tools.filesystem.common import ToolError, safe_path
 from tools.todo_write import TodoItem
 
@@ -259,12 +260,24 @@ def _archive_history(
 def trim_message_history(
     messages: list[BaseMessage], task_dir: Path, archive_index: list[str]
 ) -> list[BaseMessage]:
-    """执行 L2，归档较早的完整轮次并保留最近 5 轮。"""
+    """执行 L2，归档较早的完整轮次并保留最近 10 轮。"""
     first_round = len(archive_index) + 1
     saved_rounds = []
     retained, failure = _archive_history(messages, task_dir, archive_index, 10, saved_rounds)
     for number, (archive_id, _) in enumerate(saved_rounds, first_round):
         print(f"[L2] 第 {number} 轮已归档：{archive_id}")
+    # 仅在 L2 实际归档后记录，避免把 L3 共用的归档操作也算进来。
+    if saved_rounds:
+        after_rounds = sum(isinstance(message, AIMessage) for message in retained)
+        trace_event(
+            "L2 History Trim",
+            before={"before_rounds": after_rounds + len(saved_rounds)},
+            after={
+                "after_rounds": after_rounds,
+                "archived_rounds": len(saved_rounds),
+                "archive_ids": [archive_id for archive_id, _ in saved_rounds],
+            },
+        )
     if failure is not None:
         logger.warning("[L2] 第 %s 轮归档失败，保留该轮消息：%s", len(archive_index) + 1, failure)
     return retained
@@ -493,14 +506,21 @@ def prepare_tool_result(
         }
         if not result["success"]:
             preview["error"] = {"code": "ARCHIVED_ERROR", "message": "完整错误信息已归档。"}
-        return json.dumps(preview, ensure_ascii=False)
+        content = json.dumps(preview, ensure_ascii=False)
+    else:
+        # 外层已给 data 放了一个 null。替换它时，这 4 个字符也可以用来放预览。
+        data_budget = max_chars - len(envelope) + len("null")
+        preview["data"] = preview_data(result.get("data"), data_budget)
+        content = json.dumps(preview, ensure_ascii=False)
+        if len(content) > max_chars:
+            content = envelope
 
-    # 外层已给 data 放了一个 null。替换它时，这 4 个字符也可以用来放预览。
-    data_budget = max_chars - len(envelope) + len("null")
-    preview["data"] = preview_data(result.get("data"), data_budget)
-    content = json.dumps(preview, ensure_ascii=False)
-    if len(content) > max_chars:
-        return envelope
+    # 统计最终写入 ToolMessage 的字符数，事件里无需再存一份工具正文。
+    trace_event(
+        "L1 Tool Trim",
+        before={"tool_name": tool_name, "original_chars": original_chars},
+        after={"trimmed_chars": len(content), "archive_id": archive_id},
+    )
     return content
 
 
