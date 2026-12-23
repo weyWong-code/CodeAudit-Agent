@@ -1,6 +1,5 @@
 """按文件名或 Glob 表达式查找文件。"""
 
-import logging
 from pathlib import Path
 
 from .common import (
@@ -8,7 +7,6 @@ from .common import (
     matches_pattern, project_root, scan_entries, success, validate_pattern,
 )
 
-logger = logging.getLogger(__name__)
 
 # 查找文件
 def glob_files(
@@ -18,7 +16,6 @@ def glob_files(
     max_results: int = 200,
 ) -> ToolResult:
     """查找文本文件，例如 main.py、*.py、src/**/*.py；pattern 相对项目根目录。"""
-    logger.info("执行 glob_files")
     try:
         check_integer(max_results, "max_results", 1, MAX_RESULTS)
         root = project_root(root)

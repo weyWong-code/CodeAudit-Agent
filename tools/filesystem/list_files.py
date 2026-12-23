@@ -1,17 +1,14 @@
 """查看指定目录下的文件及目录。"""
 
-import logging
 import os
 from pathlib import Path
 
 from .common import ToolError, ToolResult, failure, project_root, safe_path, success
 
-logger = logging.getLogger(__name__)
 
 # 查看目录
 def list_files(root: str | Path, path: str = ".") -> ToolResult:
     """递归列出指定目录的全部条目，包含隐藏文件；链接仅展示，不跟随。"""
-    logger.info("执行 list_files")
     try:
         root = project_root(root)
         directory = safe_path(root, path, allow_ignored=True)

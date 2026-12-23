@@ -1,12 +1,10 @@
 """解析代码文件，返回完整语法树（每个节点，包括标点符号）。"""
 
-import logging
 from pathlib import Path
 
 from tools.filesystem.common import ToolError, ToolResult, failure, success
 from .parser import file_info, parse_source
 
-logger = logging.getLogger(__name__)
 """
 parse_ast —— 把代码"翻译"成一棵树
 打个比方:你拿到一篇文章,如果只是把它当成一串字符,你分不清哪是标题、哪是段落、哪是引用。
@@ -19,7 +17,6 @@ parse_ast 做的就是这件事,但对象是代码:它把一个 .java 文件的�
 
 def parse_ast(root: str | Path, path: str) -> ToolResult:
     """解析 root 内的 path，返回包含父子编号、节点类型和位置的完整语法树。"""
-    logger.info("执行 parse_ast")
     try:
         relative_path, language, _, tree = parse_source(root, path)
         nodes = []

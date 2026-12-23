@@ -1,6 +1,5 @@
 """通过 JDT LS 根据关键词搜索项目中的代码符号。"""
 
-import logging
 from pathlib import Path
 
 # 直接运行本文件时，将项目目录加入导入路径，方便在 PyCharm 中调试。
@@ -13,12 +12,9 @@ if __name__ == "__main__" and not __package__:
 from tools.filesystem.common import ToolError, ToolResult, failure, project_root
 from tools.lsp.server_manager import get_server, normalize_locations
 
-logger = logging.getLogger(__name__)
-
 
 def workspace_symbols(root: str | Path, query: str) -> ToolResult:
     """按 query 关键词搜索 root 工作空间，返回真实符号名称、类型和源码位置。"""
-    logger.info("执行 LSP workspace/symbol")
     try:
         if not isinstance(query, str) or not query.strip() or len(query) > 2000:
             raise ToolError("INVALID_ARGUMENT", "query 必须是 1 到 2000 字符的非空关键词。")

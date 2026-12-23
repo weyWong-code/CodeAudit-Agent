@@ -1,5 +1,4 @@
 """按指定的语法结构表达式，在语法树里精确查找匹配的位置。"""
-import logging
 from pathlib import Path
 
 from tree_sitter import Query, QueryCursor, QueryError
@@ -8,12 +7,9 @@ from tools.filesystem.common import ToolError, ToolResult, failure, success
 from .language_registry import LANGUAGES
 from .parser import file_info, node_location, node_text, parse_source
 
-logger = logging.getLogger(__name__)
-
 
 def query_ast(root: str | Path, path: str, query: str) -> ToolResult:
     """用 query 查询 root 内的 path，返回按匹配分组的捕获名称、位置和源码。"""
-    logger.info("执行 query_ast")
     try:
         if not isinstance(query, str) or not query.strip():
             raise ToolError("INVALID_QUERY", "query 必须是非空的 Tree-sitter Query 表达式。")

@@ -1,7 +1,6 @@
 """读取指定文件的源码内容
 。"""
 
-import logging
 from pathlib import Path
 
 from .common import (
@@ -9,7 +8,6 @@ from .common import (
     project_root, read_text, success,
 )
 
-logger = logging.getLogger(__name__)
 
 # 读取源码
 def read_file(
@@ -21,7 +19,6 @@ def read_file(
     max_chars: int = 50000,
 ) -> ToolResult:
     """读取包含两端的行区间，行号从 1 开始；超大文件返回错误，长输出截断。"""
-    logger.info("执行 read_file")
     try:
         check_integer(start_line, "start_line", 1, 2147483647)
         check_integer(max_bytes, "max_bytes", 1, MAX_FILE_BYTES)

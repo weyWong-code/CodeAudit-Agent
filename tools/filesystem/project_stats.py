@@ -1,6 +1,5 @@
 """统计项目文件及文本行数。"""
 
-import logging
 from pathlib import Path
 
 from .common import (
@@ -8,7 +7,6 @@ from .common import (
     scan_entries, success,
 )
 
-logger = logging.getLogger(__name__)
 LANGUAGES = {
     ".py": "Python", ".java": "Java", ".js": "JavaScript", ".jsx": "JavaScript",
     ".ts": "TypeScript", ".tsx": "TypeScript", ".c": "C", ".h": "C",
@@ -19,7 +17,6 @@ LANGUAGES = {
 # 统计项目规模
 def project_stats(root: str | Path, path: str = ".") -> ToolResult:
     """返回已读取文本的文件数、字节数、物理行数及语言分布；代码行数包含注释和空行。"""
-    logger.info("执行 project_stats")
     try:
         root = project_root(root)
         entries, truncated = scan_entries(root, path, 100)

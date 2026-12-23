@@ -1,7 +1,6 @@
 """提取文件里的类、方法、参数、注解 登内容整理成清单。 """
 # 最实用的方法，只有不够用才去查找parser
 
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -9,8 +8,6 @@ from tree_sitter import Node
 
 from tools.filesystem.common import ToolError, ToolResult, failure, success
 from .parser import file_info, node_location, node_text, parse_source
-
-logger = logging.getLogger(__name__)
 
 JAVA_KINDS = {
     "class_declaration": "class",
@@ -182,7 +179,6 @@ def symbol_name(node: Node, source: bytes) -> str:
 
 def extract_symbols(root: str | Path, path: str) -> ToolResult:
     """读取 root 内的 path，返回符号、导入及语法错误；类型和关系保留源码表达。"""
-    logger.info("执行 extract_symbols")
     try:
         relative_path, language, source, tree = parse_source(root, path)
         data = file_info(relative_path, language, tree)

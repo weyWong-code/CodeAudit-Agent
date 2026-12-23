@@ -72,7 +72,6 @@ def grep_code(
     max_results: int = 100,
 ) -> ToolResult:
     """逐行搜索并返回相对路径及 1 起始行号；ripgrep 不支持的正则降级为 Python re。"""
-    logger.info("执行 grep_code")
     try:
         check_integer(max_results, "max_results", 1, MAX_RESULTS)
         if not isinstance(query, str) or not query or len(query) > 2000 or "\n" in query or "\r" in query:

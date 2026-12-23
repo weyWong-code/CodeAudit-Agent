@@ -389,7 +389,6 @@ def normalize_locations(server: JavaServer, response: Any) -> ToolResult:
 
 def run_position_query(root: str | Path, path: str, line: int, column: int, method: str, capability: str) -> ToolResult:
     """校验 root 内 path 的行列，检查 capability 并执行 method，返回统一工具响应。"""
-    logger.info("执行 LSP %s", method)
     try:
         root = project_root(root)
         source_path = safe_path(root, path)
