@@ -70,14 +70,17 @@ def analyze_call_graph(
     root: str | Path, path: str, line: int, column: int, direction: str = "both",
     depth: int | None = None, include_external: bool = False,
 ) -> ToolResult:
-    """调用图分析：梳理上下游方法之间的调用关系，
-    从一个 Java 方法或构造方法出发，查谁调用了它、它又调用了谁。
+    """调用图分析：获取指定方法或构造方法的上下游调用关系，
+    支持跨方法、跨文件、多层调用追踪。
 
-    适合跨文件追踪多层调用，例如从 Controller 跟到 Service。请把位置指向声明处的
-    方法名。如果手里只有调用位置，先用 find_definition 找到声明。
-    默认只分析项目内部代码，每个方向最多返回 100 条调用关系。
-    结果只反映 Joern 能识别的静态调用关系，列表顺序不代表运行顺序，空列表也可能是索引不完整。
+    适用于追踪外部入口、业务调用链、危险操作的上游调用者及影响范围。
+    默认只分析项目内部方法，可选择展示外部方法，但不深入其内部。
 
+    查询位置必须指向方法声明名称，若只有调用位置，可先使用
+    find_definition 定位声明。
+
+    仅提供静态调用关系，不代表实际执行顺序，未找到调用关系
+    不代表不存在调用关系。
     Args:
         root: 授权项目根目录，须与已启动的 Joern 容器挂载的 /project 对应。
         path: 方法声明所在的 Java 文件路径，相对于 root。
