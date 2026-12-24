@@ -1,0 +1,197 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: authorization-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  Authorization: https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+  Multi_Tenant_Security: https://cheatsheetseries.owasp.org/cheatsheets/Multi_Tenant_Security_Cheat_Sheet.html
+  Mass_Assignment: https://cheatsheetseries.owasp.org/cheatsheets/Mass_Assignment_Cheat_Sheet.html
+  CWE_862: https://cwe.mitre.org/data/definitions/862.html
+  CWE_266: https://cwe.mitre.org/data/definitions/266.html
+  CWE_352: https://cwe.mitre.org/data/definitions/352.html
+
+rules:
+  - id: AUTHZ-001
+    title: 授权对象与实际业务对象不一致
+    cwe: [CWE-639, CWE-863]
+    cwe_note: CWE-639 限于用户可控标识相关的对象越权。其他已有授权但对象错误的情形考虑 CWE-863。完全缺失授权时参照 AUTHZ-009。
+    description: 资源归属、共享权与操作权限可以分别授予。
+    applies_when: 操作订单、地址等具有归属关系的资源。
+    requirement: 依据可信身份和资源实际归属确认当前动作的权限，协作和代办需有明确授权。
+    assumptions: 明确当前主体、资源、动作和允许的委托关系。
+    vulnerability_condition: 应当能将授权所指的对象、实际作用的对象及主体权限放在同一业务语义下比较，区分错配与合法委托。
+    evidence_requirements:
+      basis: 按授权对象和业务对象分别引用类型、标识语义及源码位置。说明对象关系和共享或代办依据。
+      scope: 只给当前动作下结论，缺少业务约定时标记授权边界待确认。
+    false_positive_notes: 经授权的客服代办和共享访问可能跨账号，资源所有者不同不足以判定越权。
+    remediation: 统一资源授权策略，明确所有者、共享者和代办者各自允许的动作。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-002
+    title: 角色权限与实际操作不匹配
+    cwe: [CWE-863]
+    cwe_note: 仅指已实施的授权决定错误。
+    description: 角色名称和最终拥有的操作权限可能不同。
+    applies_when: 业务操作按角色或权限集合开放。
+    requirement: 使用可信来源的有效权限，对具体动作执行授权。
+    assumptions: 角色映射与操作语义属于同一版本，已说明授权的有效时间。
+    vulnerability_condition: 需要明确实际允许的动作与该主体有效权限之间的偏差。角色名称或注解不同本身不说明权限扩大。
+    evidence_requirements:
+      basis: 说明角色或属性如何对应当前动作，并标明允许或拒绝的决定依据。
+      scope: 外部策略和角色缓存的时效无法确认时，限制为本地策略结论。
+    false_positive_notes: 属性授权、关系授权或组合权限可以替代显式的角色判断。
+    remediation: 统一映射角色与动作，按权限变更时限更新缓存。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-003
+    title: 管理操作缺少有效授权
+    cwe: [CWE-862, CWE-863]
+    cwe_note: 缺少授权用 CWE-862，存在授权但决定错误用 CWE-863。
+    description: 后台名称和页面可见性不能说明管理操作的实际权限。
+    applies_when: 系统提供后台管理或运营能力。
+    requirement: 服务端根据实际管理职责限定每项操作的授权范围。
+    assumptions: 已有依据表明该操作具有受限的管理效果。
+    vulnerability_condition: 管理功能的受限效果、实际主体和权限依据应一致。仅能访问管理界面不能证明管理能力已经授予。
+    evidence_requirements:
+      basis: 引用管理动作的服务端定义、适用的授权声明和策略范围，区分界面限制与服务端语义。
+      scope: 标明管理域、网关和应用分别承担的责任，不能用局部材料断言全局缺失。
+    false_positive_notes: 独立管理域可能已完成授权。管理页面可见不等于具有相应操作权。
+    remediation: 将后台动作纳入管理权限体系，按岗位配置可操作范围。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-004
+    title: 同一业务动作的授权语义不一致
+    cwe: [CWE-863]
+    cwe_note: CWE-863 对应已识别主体的权限决定不一致。身份确认本身有差异时另参照 AUTHN-010。
+    description: 不同渠道可以采用不同身份机制，但最终允许的动作应符合各自授权范围。
+    applies_when: 同一受保护动作由多个入口或调用渠道提供。
+    requirement: 所有入口执行等效的服务端授权，委托调用保留已授权的主体和动作范围。
+    assumptions: 比较对象的主体、资源范围、操作效果及委托条件相同。
+    vulnerability_condition: 不同渠道的结论须针对等价业务效果。若只能证明入口认证方式不同，不能直接判为错误授权。
+    evidence_requirements:
+      basis: 并列描述各渠道的身份来源、授权范围及对应决定，注明语义差异。
+      scope: 区分公开预览、正式提交和受托处理，无法证明等价时分开记录。
+    false_positive_notes: 服务间委托可使用独立授权，缺少相同的界面或注解不代表权限更宽。
+    remediation: 将授权放在各入口共享的业务边界，明确服务间委托权限。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-005
+    title: 租户边界与数据可见范围不一致
+    cwe: [CWE-863]
+    cwe_note: 此候选仅覆盖租户授权决定错误。
+    description: 租户私有数据与跨租户共享数据具有不同的可见范围。
+    applies_when: 业务在同一服务中承载多个租户。
+    requirement: 由可信上下文确定允许的租户范围，数据访问和缓存复用遵守相同隔离边界。
+    assumptions: 对象有明确租户归属，并且已区分平台运营与普通租户身份。
+    vulnerability_condition: 应明确受影响对象的租户归属和实际可见范围。公共数据与授权共享不计入越界范围。
+    evidence_requirements:
+      basis: 指出数据归属、允许共享的范围以及实际提供隔离的组件。
+      scope: 若隔离由数据库或独立部署提供，缺少其生效信息时保留该前提。
+    false_positive_notes: 全局目录、共享模板和独立数据库隔离会改变判断，不能仅按应用字段下结论。
+    remediation: 集中传递租户上下文，对存储、缓存及异步任务落实相同范围。
+    references: [Multi_Tenant_Security, CWE]
+
+  - id: AUTHZ-006
+    title: 批量操作超出对象授权范围
+    cwe: [CWE-862, CWE-863]
+    cwe_note: 批量操作缺少授权对应 CWE-862，授权覆盖的对象范围错误对应 CWE-863。
+    description: 同一批次中的对象可以分属不同权限范围。
+    applies_when: 一次处理多个受保护的业务对象。
+    requirement: 授权范围覆盖每个对象及对应动作，明确部分成功或全部拒绝的语义。
+    assumptions: 已明确整批拒绝、部分成功和实际提交的语义。
+    vulnerability_condition: 应以超出授权的实际处理范围为依据。请求包含多少对象或返回多少结果均不足以证明范围越界。
+    evidence_requirements:
+      basis: 区分请求集合、获准集合与实际生效集合，引用能够支持各集合范围的依据。
+      scope: 仅有响应数量时不能推断具体生效对象，异步操作要标明观察阶段。
+    false_positive_notes: 集合级约束可覆盖逐项授权，部分成功也可能是约定行为。
+    remediation: 统一计算允许操作的对象范围，并按约定反馈逐项或整体结果。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-007
+    title: 受限属性的读写权限不一致
+    cwe: [CWE-915, CWE-863]
+    cwe_note: CWE-915 限于动态属性修改失控，字段授权决定错误可考虑 CWE-863。
+    description: 读取、修改和服务端维护的属性有不同的权限边界。
+    applies_when: 同一业务对象的字段存在不同读写权限，按对象实际提供的操作核对。
+    requirement: 按主体和动作分别限制字段的读取与修改，服务端维护的属性仅由授权逻辑赋值。
+    assumptions: 已区分请求对象、内部实体和对外响应，明确字段的读写主体。
+    vulnerability_condition: 应明确超出授权的是字段读取还是修改，并说明最终业务结果。可见的字段声明不证明相应读写权。
+    evidence_requirements:
+      basis: 分别说明对外可见值及最终被接受的修改，以具体字段和动作定位。
+      scope: 限制到已有证据支持的读或写方向，避免由其中一项推断另一项。
+    false_positive_notes: 框架忽略的字段、只读投影和被服务端覆盖的值不会因同名就产生写权限。
+    remediation: 按用途定义请求和响应对象，明确各字段允许的读写主体。
+    references: [Mass_Assignment, CWE]
+
+  - id: AUTHZ-008
+    title: 默认授予超出职责范围
+    cwe: [CWE-266, CWE-1188]
+    cwe_note: CWE-1188 用于资源初始化的默认值问题，CWE-266 用于错误授予初始权限。后续变更参照 AUTHZ-010。
+    description: 初始授权与未匹配策略时的默认决定可能影响不同主体。
+    applies_when: 受保护资源依赖统一权限策略或默认角色。
+    requirement: 没有匹配授权时拒绝访问，初始权限限于履行职责所必需的范围。
+    assumptions: 当前资源应受保护，且已有默认身份和权限边界的依据。
+    vulnerability_condition: 仅有证据证明初始化或默认决定产生超出职责的权限时支持该结论，后续权限变更另行归因。
+    evidence_requirements:
+      basis: 分开引用初始赋权定义与默认策略的配置位置，标明优先级及是否已知生效。
+      scope: 只评价已知生效的默认行为，无法确认外部策略时标注限制。
+    false_positive_notes: 显式公开的资源、初始化专用身份或已被覆盖的默认模板不能代表普通账号。
+    remediation: 显式维护公开范围，对其余资源采用拒绝默认值，定期复核授权。
+    references: [Authorization, CWE]
+
+  - id: AUTHZ-009
+    title: 受限业务动作缺少授权
+    cwe: [CWE-862]
+    cwe_note: CWE-862 指授权决定缺失。已有决定但对象或范围错误时考虑 CWE-863 相关规则。
+    description: 已确认主体身份仍需区分其可以执行的业务动作。
+    applies_when: 业务对普通主体开放部分能力并保留其他受限动作。
+    requirement: 服务端在授权范围内授予业务能力。
+    assumptions: 动作确实受限，主体已知，统一授权、委托和资源层策略的覆盖范围明确。
+    vulnerability_condition: 判断须覆盖实际承担授权的责任边界。单个方法内没有显式判断不能推断整个动作缺少授权。
+    evidence_requirements:
+      basis: 说明受限能力、主体范围与已有的授权决定依据，注明统一组件的责任。
+      scope: 管理、批量及下载动作由 AUTHZ-003、AUTHZ-006、FILE-005 优先描述，同一事实不重复计数。
+    false_positive_notes: 公共只读能力、租户隔离和上游统一授权可能改变结论。
+    remediation: 明确共享授权职责，保证服务端受限动作有一致的权限决定。
+    references: [CWE_862, Authorization]
+
+  - id: AUTHZ-010
+    title: 权限变更导致非预期的权限提升
+    cwe: [CWE-266]
+    cwe_note: CWE-266 仅指错误分配权限。权限提升是可能的影响，不能替代根因。
+    description: 权限变更可能影响主体未来能执行的操作。
+    applies_when: 业务支持角色、成员资格或权限范围调整。
+    requirement: 变更后的有效权限应限定在授权方可授予的范围内。
+    assumptions: 已知变更前后的主体、职责范围与委托期限。
+    vulnerability_condition: 应能说明新增的实际能力超出允许的授予范围。角色名改变不能单独证明能力扩大。
+    evidence_requirements:
+      basis: 引用授予依据、同一主体的有效权限变化和作用范围。
+      scope: 注册时的初始授予归 AUTHZ-008，单次动作错误授权与持久权限变化分别说明。
+    false_positive_notes: 临时值班、限时委托和等价角色迁移可能合法改变角色。
+    remediation: 限制可授予的权限集合，确保到期的委托按时收回。
+    references: [CWE_266, Authorization]
+
+  - id: AUTHZ-011
+    title: 跨站请求伪造与用户操作意图
+    cwe: [CWE-352]
+    cwe_note: CWE-352 用于跨站请求伪造，不能仅凭认证方式或配置名称判定。
+    description: 浏览器会话中的身份与用户对具体变更的意图是不同的保证。
+    applies_when: 浏览器代用户完成有实际状态变化的操作。
+    requirement: 涉及用户权限的变更应得到可信的请求意图保证。
+    assumptions: 会话模型、动作效果和框架提供的请求保护范围已有依据。
+    vulnerability_condition: 主张须说明已确认的身份与受保护操作意图之间的保证缺口。未知浏览器策略须单列。
+    evidence_requirements:
+      basis: 引用操作的状态语义、认证上下文及有效保护配置。
+      scope: 静态结论限定在已知的交互模型，不推断用户已受影响。
+    false_positive_notes: 无状态服务调用、真正只读的请求和等效的框架保护需要区分。
+    remediation: 采用适合实际浏览器会话模型的请求保护机制。
+    references: [CWE_352]

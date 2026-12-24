@@ -1,0 +1,148 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: sensitive-data-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  Secrets_Management: https://cheatsheetseries.owasp.org/cheatsheets/Secrets_Management_Cheat_Sheet.html
+  Logging: https://cheatsheetseries.owasp.org/cheatsheets/Logging_Cheat_Sheet.html
+  User_Privacy_Protection: https://cheatsheetseries.owasp.org/cheatsheets/User_Privacy_Protection_Cheat_Sheet.html
+  Error_Handling: https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html
+  CWE_312: https://cwe.mitre.org/data/definitions/312.html
+
+rules:
+  - id: DATA-001
+    title: 敏感配置随普通制品分发
+    cwe: [CWE-798, CWE-312]
+    cwe_note: 硬编码凭证对应 CWE-798，普通敏感配置明文存储对应 CWE-312。构建材料和部署值不能混为一谈。
+    description: 配置中的示例、引用标识与真实运行值具有不同的保密要求。
+    applies_when: 应用需要包含敏感值的配置。
+    requirement: 敏感值经受控渠道注入，读取权限按环境隔离，普通发布材料不包含实际敏感值。
+    assumptions: 有独立依据确认材料中的值确实敏感，且明确制品的分发范围。
+    vulnerability_condition: 依据敏感值的实际性质及制品的可见范围确认保密边界。凭证是否仍可用、是否已被使用是另外的主张。
+    evidence_requirements:
+      basis: 只引用配置位置、值的类别、供应方式与可见范围，不记录值或可复原的片段。
+      scope: 未证明凭证有效时不得声称能够访问外部服务，不进行在线验证。
+    false_positive_notes: 变量占位符、演示数据和密钥引用通常不含实际秘密，不能按命名直接定性。
+    remediation: 将敏感值迁至受控配置服务，按环境和运行身份授权。
+    references: [Secrets_Management, CWE]
+
+  - id: DATA-002
+    title: 过期或已撤销的密钥仍具有效力
+    cwe: [CWE-324]
+    cwe_note: 仅对应过期后仍使用的密钥，普通轮换记录缺失不适用。
+    description: 业务凭证、密钥和历史验证材料可能遵守不同的有效期。
+    applies_when: 系统持有供服务或程序使用的密钥、访问令牌或其他凭证。
+    requirement: 凭证仅在有效期与授权用途内生效，撤销后不再授予原权限。
+    assumptions: 密钥用途、有效期和当前使用时点同属一个版本或轮换周期。
+    vulnerability_condition: 应说明受影响的密钥用途和实际超期效力。仅保留历史材料或缺少轮换说明不等同于仍能签发。
+    evidence_requirements:
+      basis: 以非敏感的版本代号关联用途、期限定义和到期处理逻辑。外部密钥服务状态另列。
+      scope: 分别说明签发新凭证与核验历史材料，缺少时点依据时保留为待核实。
+    false_positive_notes: 为验证既有签名而保留历史公钥，不等于继续使用过期私钥签发。
+    remediation: 集中管理凭证身份与用途，建立定期轮换和紧急撤销流程。
+    references: [Secrets_Management, CWE]
+
+  - id: DATA-003
+    title: 敏感信息进入日志或追踪记录
+    cwe: [CWE-532]
+    cwe_note: 仅在敏感内容进入日志记录的根因明确时采用，不泛化到所有诊断权限问题。
+    description: 应用记录、采集、持久化和页面展示可能各自处理敏感字段。
+    applies_when: 系统生成应用日志、审计日志或链路追踪数据。
+    requirement: 限制采集字段，记录前按用途处理敏感内容，控制诊断数据访问范围。
+    assumptions: 材料对应同一个字段和同一条记录，已明确敏感性与处理阶段。
+    vulnerability_condition: 结论应具体到已被记录的信息类别。记录、持久化、实际读取为不同事实，不能将一项当成其他项的证据。
+    evidence_requirements:
+      basis: 标明记录位置、脱敏发生的阶段和实际保留的字段类别，证据不得包含原值。
+      scope: 区分写入记录、持久化与被他人读取，逐项说明证据覆盖到哪一层。
+    false_positive_notes: 界面遮盖不能证明底层已经脱敏，写入前已替换的值也不能按原值泄露处理。
+    remediation: 按用途限定采集字段，统一脱敏并约束诊断平台访问权限。
+    references: [Logging, CWE]
+
+  - id: DATA-004
+    title: 对外响应包含接收方无权获取的数据
+    cwe: [CWE-201]
+    cwe_note: 仅在敏感信息被纳入发送的数据时考虑。
+    description: 内部实体保存的字段范围通常大于对外响应。
+    applies_when: 接口向用户或其他服务交付业务对象。
+    requirement: 返回字段限定在当前业务用途所需范围，内部属性默认不随响应交付。
+    assumptions: 已确认接收者权限、交付的数据对象和字段敏感性。
+    vulnerability_condition: 应能说明最终发送给特定接收者的敏感信息超出其权限。只涉及额外的公开字段时不认定泄露。
+    evidence_requirements:
+      basis: 以具体响应类型、字段投影和实际序列化依据说明可见范围。
+      scope: 缺少最终响应依据时标明哪些只是内部字段，不推断实际接收人数。
+    false_positive_notes: 只存在于实体、调试视图或已排除的序列化字段不能证明客户端可见。
+    remediation: 按用途定义响应对象，新增字段时复核使用理由和接收者。
+    references: [User_Privacy_Protection, CWE]
+
+  - id: DATA-005
+    title: 个人信息展示超出接收者权限
+    cwe: [CWE-359, CWE-212]
+    cwe_note: 未经授权披露个人信息对应 CWE-359，移除敏感信息不完整时考虑 CWE-212。
+    description: 同一信息在本人、受托人和其他接收者视图中可能有不同表示。
+    applies_when: 业务展示或导出需要按场景遮盖的个人信息。
+    requirement: 依据接收角色与使用目的执行脱敏，完整展示的例外有明确授权。
+    assumptions: 明确接收者身份、允许用途和信息类别，不保留真实个人资料。
+    vulnerability_condition: 需要明确个人信息的可识别性及被授予的可见范围，格式或掩码差异本身不证明未经授权披露。
+    evidence_requirements:
+      basis: 引用脱敏后的字段类别、接收者范围及对应展示或导出行为。
+      scope: 实际披露与可能重新识别分开记录，缺少接收者信息时不假定对外公开。
+    false_positive_notes: 本人查看或履约所需的授权展示，不能套用公开视图的遮盖要求。
+    remediation: 统一各渠道的脱敏策略，对完整展示设置明确的授权范围。
+    references: [User_Privacy_Protection, CWE]
+
+  - id: DATA-006
+    title: 错误响应向调用方披露内部敏感信息
+    cwe: [CWE-209]
+    cwe_note: 错误信息本身包含敏感内容时适用。
+    description: 内部异常、统一错误映射与最终对外响应可能包含不同信息。
+    applies_when: 应用向外部调用者返回失败响应。
+    requirement: 仅提供必要的业务说明和可追踪标识，不公开内部诊断或敏感数据。
+    assumptions: 错误渠道和调用方已明确，且材料对应当前环境的错误处理方式。
+    vulnerability_condition: 错误信息中应有对实际接收者不应公开的内容。内部诊断或不含敏感信息的错误码不满足这一主张。
+    evidence_requirements:
+      basis: 记录对外响应中可见的信息类别、处理组件和映射位置，不复制原始敏感内容。
+      scope: 区分内部诊断、开发页面与普通用户可见信息。与 DB-007 同源的证据合并引用。
+    false_positive_notes: 仅对外提供关联编号而详细原因留在受限诊断中的情形，不能据此确认外部披露。
+    remediation: 统一公开错误格式，详细诊断保留在受限渠道并关联错误编号。
+    references: [Error_Handling, CWE]
+
+  - id: DATA-007
+    title: 过期副本仍保留可识别的敏感数据
+    cwe: [CWE-459]
+    cwe_note: 仅适用于实际清理不完整，保存期限争议本身不作 CWE 映射。
+    description: 主存储、归档和缓存可能采用不同的到期处理方式。
+    applies_when: 业务数据在主存储、缓存、备份或归档中保留。
+    requirement: 明确保存目的及期限，副本纳入到期删除、匿名化或有期限的保留例外。
+    assumptions: 已明确副本类型、应当完成处置的时点和适用的保留例外。
+    vulnerability_condition: 应有依据支持超过有效处置期仍存在需清理的可识别副本。保留时限不明时不能推断违规留存。
+    evidence_requirements:
+      basis: 引用副本的数据模型、保留配置和清理职责，标明静态材料无法证明的实际留存情况。
+      scope: 区分待清理、已匿名化与仍可读取，缺少现存副本依据时不报告实际残留。
+    false_positive_notes: 合法保留期内的备份、不可逆匿名化结果或延迟处理窗口内的副本需要分别判断。
+    remediation: 按数据类别制定保留计划，覆盖副本并记录到期处置结果。
+    references: [User_Privacy_Protection, CWE]
+
+  - id: DATA-008
+    title: 敏感业务数据明文存储
+    cwe: [CWE-312]
+    cwe_note: CWE-312 指敏感信息明文存储。专门的口令、日志和凭证问题分别优先参考 AUTHN-001、DATA-003、DATA-001。
+    description: 业务对象在内存、展示和持久化介质上的保护方式可能不同。
+    applies_when: 服务持久化需要保密的业务数据。
+    requirement: 根据数据敏感性和存储信任边界提供合适的静态保护。
+    assumptions: 已明确数据类别、介质及其保护责任，能够区分逻辑值与实际存储形式。
+    vulnerability_condition: 结论需要说明实际持久化表示与所需保密边界的冲突。未使用某个加密库不证明数据明文存储。
+    evidence_requirements:
+      basis: 仅记录字段类别、持久化映射和已知保护层的引用位置，不附敏感原值。
+      scope: 数据库或平台透明保护未知时限定主张，不从明文存储直接推断他人已经读取。
+    false_positive_notes: 已授权视图中的明文展示、可逆的业务表示和存储介质的实际形式不同。
+    remediation: 按存储层职责落实数据最小化、授权和适当的静态保护。
+    references: [CWE_312]

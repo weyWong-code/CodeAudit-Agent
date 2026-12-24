@@ -1,0 +1,131 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: command-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  OS_Command_Injection_Defense: https://cheatsheetseries.owasp.org/cheatsheets/OS_Command_Injection_Defense_Cheat_Sheet.html
+  ProcessBuilder: https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/ProcessBuilder.html
+  Process: https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/lang/Process.html
+  CWE_78: https://cwe.mitre.org/data/definitions/78.html
+
+rules:
+  - id: CMD-001
+    title: 外部任务的发起权超出授权范围
+    cwe: [CWE-862, CWE-863]
+    cwe_note: 发起任务缺少授权对应 CWE-862，委托范围判断错误对应 CWE-863。
+    description: 业务发起人、调度服务和系统运行身份可能承担不同责任。
+    applies_when: 业务任务需启动独立的操作系统进程。
+    requirement: 明确程序用途和发起主体，仅允许授权主体发起约定的外部任务。
+    assumptions: 该外部任务属于当前服务的业务能力，有明确的可发起主体。
+    vulnerability_condition: 应有材料支持任务归属于哪个发起主体及其授权范围。任务由后台服务代为运行不代表发起人拥有系统权限。
+    evidence_requirements:
+      basis: 区分业务发起权和进程运行权限，记录任务用途、授权决定与委托范围。
+      scope: 未提供调度策略时保留该依赖，不把应用局部材料泛化为所有任务。
+    false_positive_notes: 由受信调度器按固定职责发起的任务，不能按普通用户直接启动评价。
+    remediation: 优先使用等效库能力，保留外部任务时限制授权范围。
+    references: [OS_Command_Injection_Defense, CWE]
+
+  - id: CMD-002
+    title: 命令参数注入与参数边界失效
+    cwe: [CWE-88]
+    cwe_note: CWE-88 指参数分隔处理错误。只有操作系统命令解释边界失效才考虑 CMD-007 中的 CWE-78，不凭同一段日志同时认定两者。
+    description: 参数在应用与目标程序中的解释可能不同。
+    applies_when: 外部程序需要运行时参数。
+    requirement: 程序与参数有独立边界，各参数的取值和业务含义符合程序声明的调用契约。
+    assumptions: 程序版本、参数约定和实际调用形式相对应。
+    vulnerability_condition: 仅支持参数边界失效所造成的程序参数语义变化。业务选项本身允许变化或仅有格式差异时不定性。
+    evidence_requirements:
+      basis: 说明每项争议参数的预期含义与已有材料证明的解释差异，不附可执行命令。
+      scope: 区分显示格式、参数边界和程序选项语义，未证明行为后果时只记录差异。
+    false_positive_notes: 日志为展示而合并参数，不能据此推断实际参数边界已经改变。
+    remediation: 固定业务动作和参数结构，限定每项参数的类型与范围。
+    references: [OS_Command_Injection_Defense, CWE]
+
+  - id: CMD-003
+    title: 程序来源与预期发布对象不一致
+    cwe: [CWE-426]
+    cwe_note: 仅当根因为不可信搜索路径时适用，普通版本差异不归入此类。
+    description: 程序名称不能单独证明实际运行的制品身份。
+    applies_when: 运行环境需要解析并启动外部程序。
+    requirement: 程序及版本来自受控发布渠道，运行时解析位置受保护。
+    assumptions: 材料属于同一运行环境和同一发布版本，区分开发与生产制品。
+    vulnerability_condition: 仅在实际程序选择的信任依据已明确时判断来源问题，制品版本不同不能直接说明来源不可信。
+    evidence_requirements:
+      basis: 引用发布描述或启动配置中的制品身份、版本和来源。实际部署与目录权限另标证据来源。
+      scope: 缺少运行环境材料时不推断实际选用了哪个制品。
+    false_positive_notes: 固定镜像及受控解析目录可确保制品身份，未写绝对路径本身不足以定性。
+    remediation: 固定受控发布来源，限制运行身份对程序目录的修改权限。
+    references: [OS_Command_Injection_Defense, CWE]
+
+  - id: CMD-004
+    title: 子进程持有超出任务需要的权限
+    cwe: [CWE-250]
+    cwe_note: 仅针对执行期间实际生效的不必要权限。
+    description: 业务任务需要的能力可能小于所在服务持有的权限。
+    applies_when: 服务启动承担独立工作的子进程。
+    requirement: 子进程按任务需要使用最少的系统权限和资源访问范围。
+    assumptions: 明确任务职责、实际身份、运行阶段和资源隔离边界。
+    vulnerability_condition: 以已证明超出任务职责的实际权限为依据。未知的部署约束须作为前提保留，不直接宣称系统权限提升。
+    evidence_requirements:
+      basis: 引用项目内已有的任务定义、部署清单或权限配置，区分声明的权限与已确认的有效权限。
+      scope: 声明的身份不等于最终权限，运行时约束未知时标明结论边界。
+    false_positive_notes: 父子进程身份相同也可能已有最小化授权，容器内外的身份含义可不同。
+    remediation: 使用受限运行身份，按任务划分可访问目录和系统能力。
+    references: [OS_Command_Injection_Defense, CWE]
+
+  - id: CMD-005
+    title: 子进程收到无关敏感配置
+    cwe: [CWE-526]
+    cwe_note: 仅对应敏感值明文保存在环境变量中，单纯继承行为不足以分类。
+    description: 父进程配置与子任务必需的信息范围可能不同。
+    applies_when: 子进程继承或接收环境变量。
+    requirement: 向子进程传递必要的环境项，避免无关凭证随环境传播。
+    assumptions: 涉事值确属敏感信息，接收进程的职责及环境范围有依据。
+    vulnerability_condition: 结论应区分环境中存在明文敏感信息、配置被子进程继承以及信息已向外泄露，三者分别说明证据。
+    evidence_requirements:
+      basis: 仅记录变量类别、继承配置、接收方及必要性，不复制实际值。
+      scope: 无法确认运行环境时只说明可能的继承关系，不宣称敏感值已暴露。
+    false_positive_notes: 变量名可能对应引用标识或公开参数，父进程也可能已由平台限制环境。
+    remediation: 按程序维护需要的环境项，减少父进程中不必要的敏感配置。
+    references: [ProcessBuilder, CWE]
+
+  - id: CMD-006
+    title: 任务结束后进程或关联资源未释放
+    cwe: [CWE-404, CWE-770]
+    cwe_note: 资源回收问题对应 CWE-404，无界资源分配对应 CWE-770。
+    description: 调用方等待结束与外部任务实际结束有不同的生命周期。
+    applies_when: 服务等待外部任务完成或消费其输出。
+    requirement: 为任务设置执行和输出预算，取消、超时后能够回收进程与关联资源。
+    assumptions: 明确任务由谁持有，取消、超时和后台继续执行的约定已知。
+    vulnerability_condition: 应说明资源所属任务、释放责任与未受控制的占用。仅调用方等待超时不能证明资源泄漏。
+    evidence_requirements:
+      basis: 区分调用方返回、子任务结束及输出资源回收的证据。
+      scope: 缺少回收或资源占用记录时，无法确认持续占用的时长和实际影响。
+    false_positive_notes: 后台任务可能已将资源所有权移交给调度服务，由后者统一回收。
+    remediation: 明确超时后的终止及回收流程，限制输出缓存和并发占用。
+    references: [Process, CWE]
+
+  - id: CMD-007
+    title: 操作系统命令注入
+    cwe: [CWE-78]
+    cwe_note: CWE-78 对应 OS 命令解释边界失效。仅涉及目标程序参数分隔的结论见 CMD-002，不能从 CWE-88 推导出 CWE-78。
+    description: 命令解释与业务程序自身的参数解释属于不同语义层。
+    applies_when: 业务委托操作系统执行外部工作。
+    requirement: 业务数据应和系统指令保持明确边界。
+    assumptions: 材料能说明系统层实际承担的解释职责，并已区分日志展示与运行语义。
+    vulnerability_condition: 只有结论能归因于操作系统命令语义被非预期改变时才采用此分类。仅参数值变化或调用外部程序不足以定性。
+    evidence_requirements:
+      basis: 引用受托操作、调用契约和负责解释的组件，说明已有依据能支持哪一层语义。
+      scope: 不从单一文本表示推定系统命令已执行，不复制命令原文。
+    false_positive_notes: 外部程序的普通选项、格式化日志及固定业务动作可能具有相似展示形式。
+    remediation: 优先采用库接口，分离受控操作与业务数据，限制运行权限。
+    references: [CWE_78, OS_Command_Injection_Defense]

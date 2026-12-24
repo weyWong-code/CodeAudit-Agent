@@ -1,0 +1,234 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: authentication-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  Password_Storage: https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html
+  Authentication: https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html
+  Session_Management: https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html
+  Transport_Layer_Security: https://cheatsheetseries.owasp.org/cheatsheets/Transport_Layer_Security_Cheat_Sheet.html
+  CWE_306: https://cwe.mitre.org/data/definitions/306.html
+  CWE_288: https://cwe.mitre.org/data/definitions/288.html
+  CWE_347: https://cwe.mitre.org/data/definitions/347.html
+  JWT: https://www.rfc-editor.org/rfc/rfc8725.html
+  CWE_640: https://cwe.mitre.org/data/definitions/640.html
+  Forgot_Password: https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html
+  CWE_807: https://cwe.mitre.org/data/definitions/807.html
+
+rules:
+  - id: AUTHN-001
+    title: 口令验证数据保护不足
+    cwe: [CWE-916, CWE-256]
+    cwe_note: 口令哈希计算成本不足对应 CWE-916，明文保存口令优先使用更具体的 CWE-256。
+    description: 口令验证数据的存储形式决定了数据泄露后的保护程度。
+    applies_when: 应用自行保存用户口令验证数据。
+    requirement: 使用适用于口令存储的单向口令哈希和每条口令独立的盐，保留参数升级能力。
+    assumptions: 对象是当前版本实际持久化的用户口令或验证值，已区分外部身份服务。
+    vulnerability_condition: 应能说明实际使用的口令存储方式为何削弱了保密性。仅有编码格式、历史版本或升级建议时保留为待核实。
+    evidence_requirements:
+      basis: 引用相关类型、持久化映射位置及配置版本，注明哪些参数来自框架默认值。隐藏验证值。
+      scope: 默认参数、历史格式和迁移进度分别说明，不把旧记录的结论扩大到新账号。
+    false_positive_notes: 编码库可能自动管理盐。缺少单独的盐字段不能证明没有加盐。
+    remediation: 统一注册和重置的存储策略，安排旧格式渐进迁移。
+    references: [Password_Storage, CWE]
+
+  - id: AUTHN-002
+    title: 本地口令强度约束不足
+    cwe: [CWE-521]
+    cwe_note: 仅用于实际允许过弱口令的情形。
+    description: 不同的设置与重置流程可能为同类账号提供不同程度的口令保护。
+    applies_when: 系统接受用户设置或重置本地密码。
+    requirement: 创建、修改、重置流程采用一致的长度及弱口令限制策略。
+    assumptions: 被比较的账号由同一身份系统维护，且口令可作为有效登录凭证。
+    vulnerability_condition: 结论应指向实际被接受的口令强度及其身份保护影响。规则文案、最短长度差异或缺少提示均不足以定性。
+    evidence_requirements:
+      basis: 记录生效的长度、截断和弱口令处理方式，关联到具体账号类型。
+      scope: 区分界面提示、应用校验与身份服务的最终决定。
+    false_positive_notes: 不同策略文本或缺少复杂度提示不能证明接受了弱口令。
+    remediation: 复用口令策略组件，统一长度单位并明确告知不符合要求的原因。
+    references: [Authentication, CWE]
+
+  - id: AUTHN-003
+    title: 登录会话期限约束失效
+    cwe: [CWE-1463]
+    cwe_note: 只对应不充分的会话超时值，普通凭证期限差异不自动归类。
+    description: 会话实际可用期可能超出系统向用户承诺的期限。
+    applies_when: 服务签发或接受有时效约定的登录凭证。
+    requirement: 依据凭证类型落实有效期，过期后需要按约定重新取得授权。
+    assumptions: 明确比较的是空闲超时还是绝对有效期，时间单位和续期语义一致。
+    vulnerability_condition: 仅对有依据的会话超时缺陷归类。未证明续期后的身份状态时，不把多个时长之间的差异当成问题。
+    evidence_requirements:
+      basis: 引用当前会话类型的期限定义、时间基准及有效性判定依据。
+      scope: 区分已声明的配置与实际启用值，外部会话管理器的期限单列。
+    false_positive_notes: 刷新资格、访问凭证、浏览器缓存可以分别到期，不能相互代用。
+    remediation: 统一会话期限的计量单位和到期行为，分开处理空闲超时与绝对到期。
+    references: [Session_Management, CWE]
+
+  - id: AUTHN-004
+    title: 注销后的会话失效不完整
+    cwe: [CWE-1464]
+    cwe_note: 用于会话失效机制本身存在缺陷的情形。
+    description: 客户端结束显示登录状态和服务端结束会话可能发生在不同时间。
+    applies_when: 应用提供注销或强制结束会话能力。
+    requirement: 注销后客户端清理登录状态，服务端在约定时限内使对应会话或续期资格失效。
+    assumptions: 注销范围、会话身份及承诺的失效时限已明确。
+    vulnerability_condition: 需要能够区分注销事件、承诺的失效范围与仍被承认的会话状态。前端显示变化不能说明旧会话的权限。
+    evidence_requirements:
+      basis: 说明注销动作涉及的状态、失效责任组件和旧会话的服务端处置依据。
+      scope: 多设备、集群或外部身份服务的结论仅覆盖有对应材料的范围。
+    false_positive_notes: 允许其他设备保留会话的单端注销，不能按全端注销评价。
+    remediation: 明确撤销对象和时限，同步身份服务、应用与缓存中的状态。
+    references: [Session_Management, CWE]
+
+  - id: AUTHN-005
+    title: 认证失败处理与尝试限制不足
+    cwe: [CWE-307]
+    cwe_note: 仅对应重复认证尝试缺少有效限制，失败提示与审计记录单独说明。
+    description: 失败处理会影响身份信息的保密性和重复尝试的成本。
+    applies_when: 系统处理登录失败或其他身份验证拒绝。
+    requirement: 对外反馈避免暴露账号状态，重复失败受控，内部保留可审计的失败记录。
+    assumptions: 确认认证渠道、控制主体以及共享限制的覆盖范围。
+    vulnerability_condition: 重复尝试的限制与错误提示的保密性分别归因。只有诊断记录不全时，不能据此报告认证缺陷。
+    evidence_requirements:
+      basis: 分别记录失败反馈、限制措施和内部记录的依据，不附账号或口令。
+      scope: 说明哪些结论依赖实际网关策略，未取得配置时保留缺口。
+    false_positive_notes: 应用内没有计数器时，统一身份服务仍可能负责限制。缺少日志不证明尝试次数无限制。
+    remediation: 统一失败响应，按身份和渠道设置合理的尝试限制与告警。
+    references: [Authentication, CWE]
+
+  - id: AUTHN-006
+    title: 凭证在传输中暴露
+    cwe: [CWE-319, CWE-598]
+    cwe_note: 明文传输对应 CWE-319，敏感查询字符串对应 CWE-598。
+    description: 凭证所在的载体及通信段决定哪些参与方可以看到凭证。
+    applies_when: 登录凭证跨网络传送。
+    requirement: 凭证经过的通信段按信任边界实施传输保护，避免将凭证放入网址。
+    assumptions: 数据具有身份效力，且所讨论的通信段或请求位置有明确证据。
+    vulnerability_condition: 报告应指出受保护的凭证类别、实际载体以及因此受影响的保密边界。传输方式未知时保留假设。
+    evidence_requirements:
+      basis: 用脱敏字段名说明凭证所在位置、传输边界与保护方式。
+      scope: 分别限定浏览器、代理与内部服务的结论，不推断未提供的网络配置。
+    false_positive_notes: 公开标识符与认证凭证用途不同。配置中的地址模板不能证明生产链路使用明文。
+    remediation: 启用受信任的加密通道，使用受保护的请求头或约定的凭证载体。
+    references: [Transport_Layer_Security, CWE]
+
+  - id: AUTHN-007
+    title: 会话标识在身份变化后沿用
+    cwe: [CWE-384, CWE-331]
+    cwe_note: 会话固定对应 CWE-384，随机性不足须有单独的熵来源证据才考虑 CWE-331。
+    description: 权限变化时，会话标识及其关联的权限可能有不同的生命周期。
+    applies_when: 应用或框架生成并维护服务端会话标识。
+    requirement: 标识应不可预测，在登录成功和权限提升时按策略更新，旧标识不再承载新权限。
+    assumptions: 材料指向同一会话机制、身份转换和实际使用的标识。
+    vulnerability_condition: 应说明标识与身份权限的关系。编号未变化和随机性不足是不同主张，不能相互充当证据。
+    evidence_requirements:
+      basis: 记录会话标识生成与更新责任、旧标识关联的权限变化，隐藏实际标识。
+      scope: 区分追踪编号与会话凭据，标明框架会话策略的启用范围。
+    false_positive_notes: 跟踪编号保持不变不代表会话标识沿用，外观相似也不能证明随机性不足。
+    remediation: 启用框架的会话更新策略，统一处理登录和权限变化。
+    references: [Session_Management, CWE]
+
+  - id: AUTHN-008
+    title: 认证异常导致身份误授予
+    cwe: [CWE-636]
+    cwe_note: 仅当异常导致采用更宽松的安全状态时适用。
+    description: 认证失败、服务不可用和匿名访问对应不同的身份语义。
+    applies_when: 身份校验依赖外部服务、持久层或认证组件。
+    requirement: 依赖不可用和验证异常时，不授予未经确认的身份，按策略拒绝或降级至公开能力。
+    assumptions: 明确受保护能力所需的身份，以及依赖异常时允许保留的既有身份。
+    vulnerability_condition: 仅在异常语义确实扩大了未确认身份的访问范围时支持身份误授予结论。普通服务降级仅说明可用性变化。
+    evidence_requirements:
+      basis: 引用异常分支的源码位置、返回状态和该状态的权限含义。区分控制流推断与运行记录。
+      scope: 说明既有会话是否独立有效，外部服务状态未知时限定结论。
+    false_positive_notes: 匿名浏览、返回通用错误或保留独立验证过的身份均不等于授予新身份。
+    remediation: 统一处理认证错误，限定降级范围并记录可追踪的错误编号。
+    references: [Authentication, CWE]
+
+  - id: AUTHN-009
+    title: 关键功能缺少身份认证
+    cwe: [CWE-306]
+    cwe_note: CWE-306 仅对应关键功能缺少身份认证，已知主体缺少操作授权另见 AUTHZ-009。
+    description: 关键业务效果通常要求一个可信的责任主体。
+    applies_when: 业务动作需要确认操作者身份。
+    requirement: 受限能力只对已确认身份的主体开放。
+    assumptions: 已明确该能力的安全意义、公开范围及身份确认责任。
+    vulnerability_condition: 结论须能说明身份要求与实际授予的能力之间的矛盾。无法确认统一认证范围时保留前提。
+    evidence_requirements:
+      basis: 引用功能语义、身份状态和生效的认证配置所能证明的行为。
+      scope: 仅证明某一层没有认证声明时，结论只限于该层。
+    false_positive_notes: 公开业务、受托服务和已完成的上游认证不应按匿名访问评价。
+    remediation: 集中声明受保护能力及其认证责任，明确公开访问的例外。
+    references: [CWE_306, Authentication]
+
+  - id: AUTHN-010
+    title: 不同渠道的认证保证不一致
+    cwe: [CWE-288]
+    cwe_note: CWE-288 仅指替代路径或渠道产生的认证绕过，认证异常另见 AUTHN-008。
+    description: 等价能力可能由不同的身份机制提供。
+    applies_when: 多种渠道代表用户完成同一受限动作。
+    requirement: 等价业务效果应具有所需的身份保证。
+    assumptions: 渠道的业务效果、主体和身份保证要求具有可比性。
+    vulnerability_condition: 仅当材料支持等价能力的身份保证实质下降时，才归为认证绕过。技术实现不同不构成结论。
+    evidence_requirements:
+      basis: 并列引用同版本下各渠道的身份语义和业务效果。
+      scope: 明确哪些前提由外部身份提供方承担，区分身份与授权问题。
+    false_positive_notes: 单点登录、服务身份和有效委托均可能提供等效保证。
+    remediation: 统一等价能力的认证要求，保留独立渠道的可信身份来源。
+    references: [CWE_288, Authentication]
+
+  - id: AUTHN-011
+    title: JWT 身份凭证验证错误
+    cwe: [CWE-347]
+    cwe_note: CWE-347 限于签名验证错误。令牌用途、受众或期限问题不能直接映射为签名错误。
+    description: 令牌内容的可读性、真实性和适用范围是独立属性。
+    applies_when: 服务采用 JWT 表示或传递身份。
+    requirement: 使用可信验证组件，接受的凭证应符合当前服务约定的身份和用途。
+    assumptions: 已明确令牌类型、信任域及实际承担验证的组件。
+    vulnerability_condition: 应能说明身份决定依赖的保证和有效验证结果存在实质差异。单纯解码行为不足以支持认证缺陷。
+    evidence_requirements:
+      basis: 引用验证职责、已知的配置约束及其对应的身份决定，不附令牌原文。
+      scope: 库的默认行为、委托验证和生效配置未明确时单列不确定项。
+    false_positive_notes: 展示已验证的声明、读取诊断信息和建立认证身份具有不同含义。
+    remediation: 按令牌用途配置受信验证组件，隔离不同信任域。
+    references: [CWE_347, JWT]
+
+  - id: AUTHN-012
+    title: 密码重置中的身份恢复缺陷
+    cwe: [CWE-640]
+    cwe_note: CWE-640 适用于遗忘密码后的恢复机制，已登录用户正常改密应分开评价。
+    description: 账号恢复会改变谁能掌握后续登录凭证。
+    applies_when: 系统提供遗忘密码后的账号恢复。
+    requirement: 恢复决定应与获得授权的账号和恢复请求一致。
+    assumptions: 明确恢复渠道、账号归属与最终生效的改密行为。
+    vulnerability_condition: 应有依据说明恢复过程授予了超出已证明身份的账号控制能力。仅发送通知不能证明密码已变更。
+    evidence_requirements:
+      basis: 记录恢复授权与账号变更之间的业务关系、责任组件和最终状态依据。
+      scope: 外部身份平台独立管理的恢复行为不由本地页面决定。
+    false_positive_notes: 统一成功提示可能用于保护隐私，帮助台受托恢复也可能有独立授权。
+    remediation: 将恢复授权限定到目标账号和有效请求，并管理恢复资格的生命周期。
+    references: [CWE_640, Forgot_Password]
+
+  - id: AUTHN-013
+    title: 身份决定依赖未受信任的信息
+    cwe: [CWE-807]
+    cwe_note: CWE-807 对应不可信输入参与安全决定。涉及签名验证的同一根因优先参照 AUTHN-011。
+    description: 身份标识的显示值、声称值和已确认的主体可以不同。
+    applies_when: 应用使用跨组件传递的身份信息。
+    requirement: 安全决定基于有可靠来源的身份上下文。
+    assumptions: 已明确身份信息的提供者、接收者及各自承担的信任责任。
+    vulnerability_condition: 应证明该信息实际承担了身份决定且缺少所需信任保证。只有来源不明时保留待核实。
+    evidence_requirements:
+      basis: 说明身份值的业务角色、已有信任约定和最终被承认的主体。
+      scope: 区分应用自身的事实与代理或统一身份平台的部署前提。
+    false_positive_notes: 显示名称、追踪标记及可信上游确认的身份信息都不能仅凭字段名定性。
+    remediation: 由认证组件提供统一的身份上下文，区分展示数据与安全主体。
+    references: [CWE_807, Authentication]

@@ -1,0 +1,147 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: database-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  SQL_Injection_Prevention: https://cheatsheetseries.owasp.org/cheatsheets/SQL_Injection_Prevention_Cheat_Sheet.html
+  Database_Security: https://cheatsheetseries.owasp.org/cheatsheets/Database_Security_Cheat_Sheet.html
+  Error_Handling: https://cheatsheetseries.owasp.org/cheatsheets/Error_Handling_Cheat_Sheet.html
+  CWE_89: https://cwe.mitre.org/data/definitions/89.html
+
+rules:
+  - id: DB-001
+    title: SQL 注入与查询数据边界
+    cwe: [CWE-89]
+    cwe_note: CWE-89 用于 SQL 指令边界失效。动态构造及标识符问题按 DB-002、DB-003 补充语境，二阶情形归 DB-008，同一根因只报告一次。
+    description: 持久层显示的查询文本可能和驱动实际执行的绑定形式不同。
+    applies_when: SQL 操作包含运行时提供的数据值。
+    requirement: 通过驱动或框架的参数绑定传递数据值，保持查询结构与数据分离。
+    assumptions: 明确数据库方言、语句版本及生效的持久层实现。
+    vulnerability_condition: 应有证据支持数据与指令的语义边界失效，明确受影响的数据库操作。仅凭查询文本样式不能认定 SQL 注入。
+    evidence_requirements:
+      basis: 用脱敏的映射声明、语句模板与参数契约说明数据值的实际语义。
+      scope: 将已证实的绑定行为与推测的运行结果分开记录，不能凭日志重建真实执行。
+    false_positive_notes: 日志工具可能把已绑定的值展开为完整查询文本，显示形式不足以推翻绑定证据。
+    remediation: 为运行时值使用参数绑定，统一数据库访问接口。
+    references: [SQL_Injection_Prevention, CWE]
+
+  - id: DB-002
+    title: 动态 SQL 的结构与业务选项混淆
+    cwe: [CWE-89]
+    cwe_note: 此候选仅适用于 SQL 语义边界失效，不覆盖普通筛选错误。
+    description: 业务允许的筛选和排序变化可能产生多种合法的查询结构。
+    applies_when: 筛选条件、关联关系或排序方向在运行时选择。
+    requirement: 查询结构由服务端受控的片段和组合规则生成，未定义的选项有明确的拒绝或安全默认策略。
+    assumptions: 明确可选条件的业务含义和当前使用的查询构造方式。
+    vulnerability_condition: 筛选条件变化属于业务特性。只有已确认的语义偏差影响查询的安全边界时才支持安全结论。
+    evidence_requirements:
+      basis: 说明当前查询结构的来源、允许的变化范围及对应实现位置。
+      scope: 将筛选语义错误、访问范围错误和语句结构问题分别归因。
+    false_positive_notes: 由持久层按有限的选项自动生成多个查询形态属于正常行为。
+    remediation: 把可选条件映射到受控的查询构造器，统一处理无效选项。
+    references: [SQL_Injection_Prevention, CWE]
+
+  - id: DB-003
+    title: SQL 标识符与数据库对象授权混淆
+    cwe: [CWE-89, CWE-863]
+    cwe_note: SQL 结构问题考虑 CWE-89，合法对象的授权错误考虑 CWE-863。
+    description: 字段别名、列名和业务对象的允许范围可能不同。
+    applies_when: 表、列或排序字段由业务选项决定。
+    requirement: 将业务选项映射到允许的数据库标识符，限制可选择的对象范围。
+    assumptions: 已明确主体可使用的对象集合、标识符含义及实际映射版本。
+    vulnerability_condition: 对象选择超出授权与 SQL 语义偏差需要分开证明。对象名可变、别名不一致都不足以单独判定。
+    evidence_requirements:
+      basis: 引用业务字段映射、最终对象名称及授权依据，省略敏感数据值。
+      scope: 只能证明选项名称不同的，先记录映射差异，不推断跨范围访问。
+    false_positive_notes: 不同对外别名可能映射到同一个受控字段，动态分表也可能由框架统一管理。
+    remediation: 通过服务端元数据映射对外字段，拒绝未授权的对象选择。
+    references: [SQL_Injection_Prevention, CWE]
+
+  - id: DB-004
+    title: 持久层映射与数据访问范围不一致
+    cwe: [CWE-863]
+    cwe_note: 仅对应对象范围授权决定有误，未使用特定 ORM 特性不构成根因。
+    description: 同一仓储接口的实现和有效的数据访问范围可能随环境而变。
+    applies_when: 通过 ORM、Mapper 或持久化框架访问数据。
+    requirement: 框架生成及自定义查询均遵守当前主体的数据访问范围。
+    assumptions: 已明确当前实际采用的实体映射、数据源和主体范围。
+    vulnerability_condition: 应能说明具体持久化实现带来的数据访问范围差异。映射接口不同、缺少统一注解不构成独立问题。
+    evidence_requirements:
+      basis: 记录映射标识、目标实体、访问范围及委托给持久层的保护依据。
+      scope: 只有接口声明时，明确缺失的是实现、配置还是数据库端约束。
+    false_positive_notes: 数据库视图或行级策略可承担数据隔离，框架内未见相同限制不等于隔离缺失。
+    remediation: 统一映射来源，明确原生查询与框架查询各自的策略执行责任。
+    references: [Database_Security, CWE]
+
+  - id: DB-005
+    title: 业务数据库身份权限过大
+    cwe: [CWE-250]
+    cwe_note: 仅对应运行身份使用了不必要的权限。
+    description: 部署、迁移与日常业务身份具有不同职责。
+    applies_when: 应用使用数据库身份进行业务操作。
+    requirement: 按应用职责限制库、表及操作权限，日常运行身份不继承部署管理权限。
+    assumptions: 确认材料对应当前部署环境和真正执行操作的数据库身份。
+    vulnerability_condition: 应能对应到运行身份确实具备的多余权限。迁移身份、示例配置和开发默认值不能据以认定运行风险。
+    evidence_requirements:
+      basis: 引用项目内可见的业务角色、授权声明和适用环境，明确哪些只属于初始化或迁移阶段。
+      scope: 仅有连接配置或账号名称时不对数据库端的有效授权作结论。
+    false_positive_notes: 开发初始化、离线迁移及应急身份的权限不能套用到线上业务身份。
+    remediation: 分离迁移与业务身份，按实际读写对象授予权限。
+    references: [Database_Security, CWE]
+
+  - id: DB-006
+    title: 数据库连接通道保护不足
+    cwe: [CWE-319, CWE-295]
+    cwe_note: 传输明文与证书验证错误是不同根因，分别考虑 CWE-319 和 CWE-295。
+    description: 声明的连接选项与实际建立的连接保护可能存在差异。
+    applies_when: 应用建立数据库连接。
+    requirement: 受控供应认证材料，连接通道按部署边界保护数据并核实服务身份。
+    assumptions: 明确实际数据源、通信段及连接保护的责任边界。
+    vulnerability_condition: 依据具体通信段与生效的保护方式区分传输保密性和对端身份验证。配置来源不明时不推断连接状态。
+    evidence_requirements:
+      basis: 引用脱敏数据源定义和配置覆盖关系，标明哪些连接属性可由当前源码版本确定。
+      scope: 缺少外部代理或驱动生效信息时，仅评价已知配置，不宣称发生泄露。
+    false_positive_notes: 本地受限通信或代理代管的加密通道可能提供等效保护，模板不代表运行值。
+    remediation: 使用受控凭证来源，为各类连接配置匹配的身份和传输保护。
+    references: [Database_Security, CWE]
+
+  - id: DB-007
+    title: 数据库诊断信息进入对外错误响应
+    cwe: [CWE-209]
+    cwe_note: 仅对应错误消息中包含敏感信息。
+    description: 内部数据库诊断和对外业务错误具有不同接收者。
+    applies_when: 持久化异常可能转换为调用方可见的结果。
+    requirement: 对外使用稳定的业务错误，数据库内部诊断仅供受限排障使用。
+    assumptions: 明确错误处理生效范围及最终接收者的可见权限。
+    vulnerability_condition: 需要说明实际对外可见的敏感诊断信息类别和接收者范围。仅内部保留异常详情时不支持此结论。
+    evidence_requirements:
+      basis: 提供异常到最终响应的映射依据和敏感字段类别，引用脱敏位置。
+      scope: 同一响应与 DATA-006 关联，内部日志另行说明，不重复记为两个问题。
+    false_positive_notes: 统一异常处理可将详细原因转换为通用错误码，内部异常文本不能证明对外可见。
+    remediation: 统一转换持久化异常，以关联编号连接受限诊断和公开提示。
+    references: [Error_Handling, CWE]
+
+  - id: DB-008
+    title: 二阶 SQL 注入
+    cwe: [CWE-89]
+    cwe_note: CWE-89 也适用于二阶情形。二阶描述数据跨阶段的语义变化，不能为同一根因另计一种 CWE。
+    description: 保存数据与后续使用数据的数据库操作可能有不同的语义约束。
+    applies_when: 系统重用已保存的数据参与后续数据库操作。
+    requirement: 数据持久化后仍应保持与 SQL 结构的边界。
+    assumptions: 已有材料支持前后两处表示指向同一业务数据，且后续操作的数据库语义明确。
+    vulnerability_condition: 二阶分类须能解释跨阶段的数据关联和后续语句的语义偏差。数据被存储、再次读取或存在依赖均不足以独立定性。
+    evidence_requirements:
+      basis: 引用各阶段的业务对象、映射版本和对应的语义依据，说明数据同一性是否已确认。
+      scope: 静态材料不证明历史数据实际受影响。和 DB-001、DB-002、DB-003 指向同一操作及修复点时只保留一项。
+    false_positive_notes: 对存储内容继续采用参数绑定或受控映射可能保持边界。历史数据同名不等于数据同源。
+    remediation: 统一对待新输入与历史值，持续使用参数绑定和受控结构映射。
+    references: [CWE_89, SQL_Injection_Prevention]

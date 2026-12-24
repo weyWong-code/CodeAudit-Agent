@@ -1,0 +1,197 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: input-validation-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  Input_Validation: https://cheatsheetseries.owasp.org/cheatsheets/Input_Validation_Cheat_Sheet.html
+  Bean_Validation: https://cheatsheetseries.owasp.org/cheatsheets/Bean_Validation_Cheat_Sheet.html
+  CWE_79: https://cwe.mitre.org/data/definitions/79.html
+  CWE_502: https://cwe.mitre.org/data/definitions/502.html
+  CWE_611: https://cwe.mitre.org/data/definitions/611.html
+  CWE_918: https://cwe.mitre.org/data/definitions/918.html
+
+rules:
+  - id: INPUT-001
+    title: 类型转换改变字段含义
+    cwe: [CWE-1287]
+    cwe_note: 适用于输入类型校验不正确。
+    description: 反序列化后的业务值可能与接口定义的类型语义不同。
+    applies_when: 服务接收有类型约定的请求字段或消息。
+    requirement: 按接口契约解析字段，类型转换失败应明确拒绝，不得静默替换为有效业务值。
+    assumptions: 接口版本、字段声明和最终采用的转换方式明确。
+    vulnerability_condition: 类型转换须造成具有安全意义的业务解释差异。兼容性转换或普通解析错误不直接归为弱点。
+    evidence_requirements:
+      basis: 记录声明类型、已知的转换结果及业务解释，定位到字段与转换组件。
+      scope: 只确认转换差异时保留为兼容性问题，安全影响需单独说明。
+    false_positive_notes: 兼容旧客户端的无损转换或后续明确拒绝，都可能消除原先的疑虑。
+    remediation: 统一字段类型和允许的转换规则，保留可理解的校验错误。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-002
+    title: 数值越界或精度损失影响业务结果
+    cwe: [CWE-1284]
+    cwe_note: 仅对应数量校验不当，金额舍入差异不自动归为该类。
+    description: 同一数值在不同单位、方向和精度下可能表达不同的业务结果。
+    applies_when: 数量、金额、比例等字段有业务边界。
+    requirement: 服务端执行约定的上下界、单位和精度要求，涉及舍入时遵循业务规则。
+    assumptions: 明确金额单位、计量方向、舍入规则及生效的业务操作。
+    vulnerability_condition: 应说明边界或精度偏差改变了哪一项受保护的业务决定。仅显示差异不支持资金损失等结论。
+    evidence_requirements:
+      basis: 引用数值模型、单位和业务计算的源码位置。静态计算结果与实际成交记录分开说明。
+      scope: 展示精度、试算和真实结算需分开，未证明资产影响时不估算损失。
+    false_positive_notes: 退款、冲正允许负数，按行与按总额舍入也可能产生合理差异。
+    remediation: 明确每类操作的取值范围与精度，统一金额和数量的处理方式。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-003
+    title: 文本长度单位不一致导致错误处理
+    cwe: [CWE-135]
+    cwe_note: 仅对应多字节字符串长度计算错误，普通长度上限缺失不套用。
+    description: 同一段文本的字符数、Java 字符串长度与存储字节数可能不同。
+    applies_when: 文本字段有存储、展示或协议长度约束。
+    requirement: 按契约的字符或字节单位校验最终文本长度，超限处理符合业务要求。
+    assumptions: 各端比较的是同一规范化阶段的文本，且已明确字符集和长度单位。
+    vulnerability_condition: 需说明多字节文本的计量差异造成了什么安全后果。只存在不同长度单位时不足以归类。
+    evidence_requirements:
+      basis: 记录契约单位、实际计量方式与最终处理结果，必要时引用已有的脱敏样例。
+      scope: 明确差异影响的是展示、存储还是业务决定，仅显示差异不证明安全影响。
+    false_positive_notes: 不同单位之间有正确换算，或后端拒绝了超长文本时，不应仅凭上限数字不同报告问题。
+    remediation: 统一校验与存储的计量单位，明确超长文本的处理方式。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-004
+    title: 缺失值与默认值混淆
+    cwe: []
+    cwe_note: 缺失、空值和默认值属于不同语义，根因未定时不预设分类。
+    description: 创建、覆盖和局部更新对缺失值的解释可能改变实际保存状态。
+    applies_when: 创建、更新操作对字段存在性或空值有约束。
+    requirement: 区分缺失、显式空值、空白和默认值，按当前操作执行必填策略。
+    assumptions: 明确接口的更新语义和允许清空的字段范围。
+    vulnerability_condition: 字段语义差异影响实际安全边界时再按具体根因归类。普通必填提示问题或保留原值不属于安全结论。
+    evidence_requirements:
+      basis: 对照请求字段的存在性、最终赋值及对业务状态的实际影响。
+      scope: 只有数据类型声明时不能推断最终赋值，外部反序列化策略需标为待确认。
+    false_positive_notes: 局部更新省略字段通常表示保留原值，显式清空也可能是允许的操作。
+    remediation: 分别定义创建和更新的必填规则，明确空值是否允许清除原值。
+    references: [Bean_Validation]
+
+  - id: INPUT-005
+    title: 业务状态与允许的操作顺序不符
+    cwe: [CWE-841]
+    cwe_note: 仅对应业务流程顺序未受正确约束。
+    description: 状态值本身合法，仍可能与当前操作的业务语义不一致。
+    applies_when: 业务接受状态值或发起状态变更。
+    requirement: 值属于允许集合，变更满足当前状态与目标状态的业务约束。
+    assumptions: 已知对象的初始状态、动作和允许的最终状态。
+    vulnerability_condition: 应说明最终生效的业务状态偏离了哪项有安全意义的流程约束，不能仅凭状态名称或顺序推断。
+    evidence_requirements:
+      basis: 引用同一对象的状态定义、相关分支和结果语义。区分代码允许的状态变化与已发生的事件。
+      scope: 区分外部受理与最终提交，缺少流程语义时不得假定任何状态变化都无效。
+    false_positive_notes: 重试、幂等返回、补偿和后台修正可能是允许的状态处理。
+    remediation: 集中维护允许值和状态迁移表，提交变更时核实当前状态。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-006
+    title: 批量工作量缺乏有效边界
+    cwe: [CWE-770]
+    cwe_note: 仅对应资源分配缺乏限制，单次请求较大不足以归类。
+    description: 批次元素数、实际工作量与资源占用可能不成比例。
+    applies_when: 请求携带集合或触发批量处理。
+    requirement: 限制单批元素数量和实际处理总量，拆分、合并后的工作量符合服务约定。
+    assumptions: 已明确批次处理阶段、工作单元和约束它的实际资源范围。
+    vulnerability_condition: 以有依据的实际工作量和资源约束为准。记录数多或未见接口级上限不能单独证明资源失控。
+    evidence_requirements:
+      basis: 标明批次边界、合并规则以及限制由哪个组件承担。
+      scope: 缺少工作量或资源依据时不能声称已经导致服务不可用。
+    false_positive_notes: 分批消费、共享配额或队列背压可能限制总量，单个接口的声明不能代表整个系统。
+    remediation: 设定批量上限，对较大任务分批执行并限制总工作量。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-007
+    title: 关联字段不一致改变业务结果
+    cwe: [CWE-1288]
+    cwe_note: 仅对应输入内部一致性校验不当，计算公式错误须另行归因。
+    description: 明细、汇总值和权威业务数据之间的差异可能影响最终业务记录。
+    applies_when: 多个字段、明细与汇总值之间存在业务约束。
+    requirement: 依据可信业务数据核对关联字段和计算结果，提交时保持关键约束。
+    assumptions: 使用同一订单版本、币种及优惠和税费口径。
+    vulnerability_condition: 需确认同一业务版本内存在安全相关的实际结果差异。没有权威口径时不能把数值差额判为损失。
+    evidence_requirements:
+      basis: 列明参与比较的字段、权威来源和最终采纳结果，引用可复核的计算依据。
+      scope: 分开标记试算与落账，缺少最终金额时不得断言出现财务损失。
+    false_positive_notes: 运费、税费、舍入及有效期内的优惠均可能解释差额。
+    remediation: 由服务端计算权威结果，在数据提交边界保证一致性。
+    references: [Input_Validation, CWE]
+
+  - id: INPUT-008
+    title: 跨站脚本（XSS）
+    cwe: [CWE-79]
+    cwe_note: CWE-79 适用于网页生成中的内容解释问题。与响应包含敏感数据的根因分开评价。
+    description: 相同内容在纯文本和网页上下文中可能具有不同语义。
+    applies_when: 业务生成由浏览器呈现的网页内容。
+    requirement: 展示内容应保留预期的数据含义，遵守当前呈现上下文的保护要求。
+    assumptions: 明确网页的呈现方式、内容角色和实际生效的框架保护。
+    vulnerability_condition: 归类依据须能说明网页解释边界的实质偏差。反映用户内容或仅提供字符串不构成充分依据。
+    evidence_requirements:
+      basis: 引用内容类型、呈现上下文及已知保护效果，区分服务端输出与浏览器端行为。
+      scope: 仅有后端响应材料时，不把未提供的前端行为描述为已发生。
+    false_positive_notes: 纯文本呈现和与上下文相符的自动编码可能保留原有数据语义。
+    remediation: 使用与实际呈现上下文匹配的安全模板与编码机制。
+    references: [CWE_79]
+
+  - id: INPUT-009
+    title: 不可信数据反序列化
+    cwe: [CWE-502]
+    cwe_note: CWE-502 指不可信数据的反序列化问题。普通字段类型转换差异见 INPUT-001。
+    description: 从数据恢复对象可能涉及超出普通字段转换的对象语义。
+    applies_when: 组件处理来自其他信任域的序列化数据。
+    requirement: 对象恢复应符合数据来源和允许的数据模型。
+    assumptions: 已明确序列化边界、数据可信程度和有效类型约束。
+    vulnerability_condition: 结论需说明对象恢复行为为何超出预期信任范围。仅使用对象映射框架不足以认定问题。
+    evidence_requirements:
+      basis: 标明数据模型、反序列化职责与生效限制的依据，不附原始对象数据。
+      scope: 区分已有对象语义与未经证实的运行后果，不推断任意代码执行。
+    false_positive_notes: 固定数据模型、受限类型集合和可信的内部格式可能改变判断。
+    remediation: 优先使用显式数据模型，限制对象类型及隐式行为。
+    references: [CWE_502]
+
+  - id: INPUT-010
+    title: XML 外部实体处理不当（XXE）
+    cwe: [CWE-611]
+    cwe_note: CWE-611 对应 XML 外部实体引用限制不当，普通文档格式问题不适用。
+    description: XML 文档解析与外部资源访问涉及不同的信任范围。
+    applies_when: 应用解析具有外部引用语义的 XML 文档。
+    requirement: 解析器的资源访问应受文档用途约束。
+    assumptions: 已明确解析组件、实际版本和生效的资源访问策略。
+    vulnerability_condition: 应能把资源边界偏差归因于外部实体处理。不确定的默认行为不能直接认定为缺陷。
+    evidence_requirements:
+      basis: 引用解析器职责、有效配置及已有的资源限制依据。
+      scope: 解析语义与部署环境允许的实际资源访问分开陈述。
+    false_positive_notes: 只处理文本、本地受限目录或由统一解析器管理的文档，不能从格式名称推断外部访问。
+    remediation: 采用受控解析配置，限制非必要的外部资源处理。
+    references: [CWE_611]
+
+  - id: INPUT-011
+    title: 服务端请求伪造（SSRF）
+    cwe: [CWE-918]
+    cwe_note: CWE-918 用于服务端请求目标的信任边界错误，客户端页面跳转属于不同问题。
+    description: 服务端代为访问资源时，服务身份的网络能力可能不同于业务主体。
+    applies_when: 服务代表调用方访问其他资源。
+    requirement: 服务端请求应限定在当前业务允许的目标范围。
+    assumptions: 已明确请求的执行主体、业务用途和目标授权范围。
+    vulnerability_condition: 需说明目标决策超出了被委托的资源范围。仅有地址字段、网络客户端或静态数据关系不足以定性。
+    evidence_requirements:
+      basis: 引用请求用途、目标范围和相关保护责任的材料，区分服务端访问与客户端跳转。
+      scope: 未知的网络可达性属于未决前提，不宣称实际访问了具体资源。
+    false_positive_notes: 受控资源目录、统一代理或固定服务映射可能已限定范围。
+    remediation: 集中管理受托请求的允许范围，限定服务身份的网络权限。
+    references: [CWE_918]

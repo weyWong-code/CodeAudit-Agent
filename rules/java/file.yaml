@@ -1,0 +1,147 @@
+# Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
+# CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+schema_version: "2.1"
+version: "2.1.0"
+language: java
+skill: file-security
+review_skills: [evidence-review, false-positive-review, risk-assessment]
+evidence_policy:
+  location: 以版本、项目相对路径、符号与行号定位最小证据。配置引用注明作用范围，隐去敏感值。
+  interpretation: 源码和配置可支持静态结论。调用关系、控制流、数据流或污点路径仅说明对应关系，须注明校验效果和反证。
+  uncertainty: 关键前提未知时标为待核实，只有规范偏差时列为建议。环境和动态记录按需补充，静态推断不等于已发生的影响。
+  deduplication: 同一根因、对象范围与修复点只记录一次，保留关联规则号。相同 CWE 不代表同一问题。
+references:
+  CWE: https://cwe.mitre.org/documents/cwe_usage/guidance.html
+  File_Upload: https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html
+  Path: https://docs.oracle.com/en/java/javase/17/docs/api/java.base/java/nio/file/Path.html
+  Authorization: https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html
+  CWE_59: https://cwe.mitre.org/data/definitions/59.html
+
+rules:
+  - id: FILE-001
+    title: 文件对象的实际访问范围过宽
+    cwe: [CWE-732, CWE-552]
+    cwe_note: 关键资源的权限分配不当对应 CWE-732，文件向外部开放可考虑 CWE-552。
+    description: 存储域、业务对象与实际读写权限可能不一致。
+    applies_when: 业务对文件或对象存储执行读取、写入、移动或删除。
+    requirement: 文件操作限制在允许的存储域内，运行身份仅持有约定的操作权限。
+    assumptions: 已知对象的公开属性、允许的操作及实际存储后端。
+    vulnerability_condition: 应能说明文件的允许访问者和实际可操作范围有何差异。对外可读、可写或可删除须分别有依据。
+    evidence_requirements:
+      basis: 列明对象类别、主体、操作和有效存储范围，标注权限来自应用还是存储层。
+      scope: 读、写、删除分别评价，不把某个对象的权限推广到整个存储域。
+    false_positive_notes: 受控发布的公开文件可以允许匿名读取，其写入权限仍应独立评价。
+    remediation: 按业务隔离存储域，分别授权读取、写入和删除。
+    references: [File_Upload, CWE]
+
+  - id: FILE-002
+    title: 文件目标与授权目录边界不一致
+    cwe: [CWE-22]
+    cwe_note: CWE-22 针对目录限制问题。根因是文件链接解析时由 FILE-008 归类。
+    description: 路径的文本表示、实际对象和存储授权属于不同证据。
+    applies_when: 应用将业务标识或相对路径解析为本地文件位置。
+    requirement: 实际操作对象始终受允许目录约束，明确符号链接和新建目标的处理策略。
+    assumptions: 确认目标是本地文件，明确根目录、目标类型和链接处理语义。
+    vulnerability_condition: 以真实对象的存储范围与授权范围是否一致为判断依据。仅有路径表示不同不足以认定越界。
+    evidence_requirements:
+      basis: 区分字符串层面的路径处理与实际文件归属，记录可证明的边界依据。
+      scope: 不存在的目标无法提供现有文件的归属证据，创建情形须标明结论依据。
+    false_positive_notes: 存储封装可能已经限定目标范围，对象存储键也不能直接按本地目录语义评价。
+    remediation: 使用受控目录和服务端对象标识，确保检查与实际访问遵守同一边界。
+    references: [Path, CWE]
+
+  - id: FILE-003
+    title: 上传内容与允许的处理类型不一致
+    cwe: [CWE-434]
+    cwe_note: 只对应危险类型文件上传限制不充分，类型标签不一致本身不足以归类。
+    description: 声明的文件类型、内容类别和最终可用的文件可能不同。
+    applies_when: 系统接收并处理上传文件。
+    requirement: 限定业务允许的文件类型，采用与实际处理器相符的内容验证方式。
+    assumptions: 明确业务允许的类型和本阶段处理器承担的责任。
+    vulnerability_condition: 应明确最终被接受并提供给后续使用者的内容类别及相关安全影响。类型标签矛盾本身属于待核实差异。
+    evidence_requirements:
+      basis: 引用文件类型约束、转换组件和输出对象定义，区分静态允许的类别与实际交付的内容。
+      scope: 不能从接收阶段直接推断文件已经发布、可执行或被后端处理。
+    false_positive_notes: 转码、重编码和隔离待审可能只交付受限的新对象，原始文件与产物分开评价。
+    remediation: 由服务端统一校验类型和内容，未确认类型按不受信任文件隔离。
+    references: [File_Upload, CWE]
+
+  - id: FILE-004
+    title: 文件接收和组装的资源约束不足
+    cwe: [CWE-770]
+    cwe_note: 对应资源分配未受有效限制，不用于普通上传失败。
+    description: 单个文件、请求总量与分片合并后的对象占用不同资源。
+    applies_when: 业务接收、缓存或转存文件。
+    requirement: 限制单个文件及同一请求的总量，在超限时停止接收并清理中间产物。
+    assumptions: 明确所讨论的阶段、计量单位和限制责任组件。
+    vulnerability_condition: 需区分资源占用缺乏边界与文件尺寸超过建议值。没有资源影响依据时不将大文件直接列为漏洞。
+    evidence_requirements:
+      basis: 引用容量配置的层次与单位、超限分支及清理责任，注明框架配置是否被覆盖。
+      scope: 无法确认上游限制时仅陈述本层行为，不推断服务中断。
+    false_positive_notes: 网关、存储配额与流式处理可能共同限制资源使用，单个配置缺失不足以定性。
+    remediation: 在接收和组装阶段落实容量预算，统一处理失败的上传任务。
+    references: [File_Upload, CWE]
+
+  - id: FILE-005
+    title: 私有文件交付范围超出授权
+    cwe: [CWE-862, CWE-863]
+    cwe_note: 交付环节缺少授权对应 CWE-862，已有授权但对象或范围错误对应 CWE-863。
+    description: 对象可见范围由业务授权与实际交付方式共同决定。
+    applies_when: 提供私有文件下载或临时访问凭证。
+    requirement: 在交付前确认对象访问权限，授权范围和有效时限符合共享约定。
+    assumptions: 文件属于受限资源，接收方和共享约定已有依据。
+    vulnerability_condition: 应能说明受限对象实际允许的交付权限与预期授权不一致，不能从链接样式推测外部可见性。
+    evidence_requirements:
+      basis: 标明授权对象、允许的用途和交付范围，引用凭证类型时隐藏其值。
+      scope: 区分签发、保存和交付，仅按能够证明的阶段评价。
+    false_positive_notes: 合法共享、公开发布以及受托存储服务交付均可能解释跨主体可见性。
+    remediation: 统一下载授权入口，按对象和用途限制临时访问权限。
+    references: [Authorization, CWE]
+
+  - id: FILE-006
+    title: 临时文件隔离或回收不足
+    cwe: [CWE-378, CWE-379, CWE-459]
+    cwe_note: 文件本身权限、所在目录权限及残留数据分别对应 CWE-378、CWE-379、CWE-459。
+    description: 中间文件的权限与保留时间可能不同于最终文件。
+    applies_when: 处理期间生成临时文件或中间副本。
+    requirement: 在受控位置隔离创建临时文件，按约定在完成、失败或到期后清理。
+    assumptions: 确定临时对象的敏感程度、应有生命周期和访问主体。
+    vulnerability_condition: 可见范围过宽与过期残留分别说明。仅证明创建过临时文件不能推断他人可读或清理失败。
+    evidence_requirements:
+      basis: 分别给出文件权限、目录隔离或到期清理中与当前主张相关的证据。
+      scope: 只确认存在临时文件时，不能推断其他主体可以读取或文件永久保留。
+    false_positive_notes: 受限临时卷和延迟清理可能满足隔离与回收要求，需结合实际期限。
+    remediation: 使用任务独立的受限目录，定义清理责任及失败后的兜底期限。
+    references: [File_Upload, CWE]
+
+  - id: FILE-007
+    title: 归档内容展开超出资源或目录边界
+    cwe: [CWE-409, CWE-22]
+    cwe_note: 解包时的数据放大对应 CWE-409。目录边界问题对应 CWE-22，同一根因与 FILE-002 合并。
+    description: 压缩文件原始大小不能直接代表展开后的资源使用。
+    applies_when: 服务解包或处理压缩文件中的条目。
+    requirement: 限制展开后的位置、总量和条目数量，嵌套处理遵守同一总预算。
+    assumptions: 该组件确实承担解包任务，已明确资源边界与允许写入的存储域。
+    vulnerability_condition: 仅对有归档处理依据的阶段评价资源放大或目录约束。普通压缩率和上传容量不能证明展开阶段的风险。
+    evidence_requirements:
+      basis: 按主张分别引用展开总量约束或落盘位置的依据，说明是否涵盖全部处理阶段。
+      scope: 只掌握上传端信息时，无法评价独立解包服务的实际行为。
+    false_positive_notes: 仅归档保存且没有展开的组件不承担解包责任，独立处理服务可能已有总配额。
+    remediation: 集中管理解包目录与累计配额，异常结束时清理未完成的产物。
+    references: [File_Upload, CWE]
+
+  - id: FILE-008
+    title: 文件链接解析导致对象边界错误
+    cwe: [CWE-59]
+    cwe_note: CWE-59 适用于文件链接解析不当。与 FILE-002 对应同一对象和根因时合并。
+    description: 文件的逻辑名称与底层存储对象可以并不相同。
+    applies_when: 存储后端支持文件链接，业务按文件对象限制访问。
+    requirement: 文件授权应与最终操作的对象一致。
+    assumptions: 已明确存储类型、链接处理约定以及目标对象的允许范围。
+    vulnerability_condition: 需要能够将授权与实际对象间的偏差归因于链接解析。仅环境支持链接不足以认定问题。
+    evidence_requirements:
+      basis: 引用文件对象语义、目录边界及链接处置的依据，说明哪些取决于挂载环境。
+      scope: 目标存在性和运行时目录布局未知时明确该限制，不把推测写成已访问。
+    false_positive_notes: 指向同一授权范围内的受控链接和没有链接语义的存储系统不能直接类比。
+    remediation: 统一文件对象解析与授权范围，使用适合当前存储后端的链接处理策略。
+    references: [CWE_59, Path]
