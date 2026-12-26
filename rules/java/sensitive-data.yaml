@@ -1,5 +1,7 @@
 # Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
 # CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+name: sensitive-data
+description: 涵盖 Java 应用中的密钥管理，以及敏感数据在配置、日志、追踪记录、接口响应和存储中的保护与保留期限。
 schema_version: "2.1"
 version: "2.1.0"
 language: java

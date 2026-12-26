@@ -97,7 +97,6 @@ DEFAULT_TASK = """
 最后输出一份简洁的项目分析报告，并说明历史记忆中
 哪些信息仍然有效，哪些信息已经过期，给出对应的源码依据。
 """
-
 # 超时限制
 DEFAULT_MAX_ROUNDS = 50
 DEFAULT_MAX_TOTAL_TOKENS = 1000000
@@ -177,11 +176,14 @@ def analyze_project(
 
         # 每次分析使用独立编号，实际写入归档时才创建目录。
         task_dir = REPO_ROOT / ".runtime" / uuid4().hex
-        skills = discover_skills()
+        # 发现和按需读取都限定在 skills/analyzer/，目录不交给模型选择。
+        skill_group = "analyzer"
+        skills = discover_skills(skill_group)
         memories = discover_memories(root)
         # 系统提示和 load_skill 共用本次启动时发现的同一份技能索引。
         tools = build_tools(
-            root, task_dir=task_dir, archive_result_max_chars=MAX_TOOL_RESULT_CHARS, skills=skills,
+            root, task_dir=task_dir, archive_result_max_chars=MAX_TOOL_RESULT_CHARS,
+            skills=skills, skill_group=skill_group,
         )
         tools_by_name = {}
         for tool in tools:

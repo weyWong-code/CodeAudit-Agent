@@ -35,11 +35,12 @@ def build_tools(
     task_dir: Path | None = None,
     archive_result_max_chars: int | None = None,
     skills: dict[str, str] | None = None,
+    skill_group: str = "",
 ) -> list[BaseTool]:
     """绑定项目根目录、任务归档目录和技能索引，返回 17 个 LangChain 工具。"""
     # 包装函数从外层读取授权目录，工具参数只声明模型可以填写的字段。
     authorized_root = project_root(root)
-    skill_catalog = discover_skills() if skills is None else skills
+    skill_catalog = discover_skills(skill_group) if skills is None else skills
 
     # 文件类
     @tool(parse_docstring=True)
@@ -237,7 +238,7 @@ def build_tools(
         Args:
             skill_name: 系统提示中列出的技能名称，例如 project-analysis。
         """
-        return read_skill(skill_name, skill_catalog)
+        return read_skill(skill_name, skill_catalog, skill_group)
 
     @tool(parse_docstring=True)
     def read_memory(memory_name: str) -> ToolResult:

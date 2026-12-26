@@ -25,15 +25,22 @@ from tools.static_analysis.analyze_data_flow import (
 from tools.static_analysis.analyze_taint import (
     analyze_taint as query_taint,
 )
+from harness.rules import (
+    discover_rules,
+    load_rules as read_rules,
+)
 
-
+SKILL_GROUP = "scanner"
 def build_scanner_tools(root: str | Path) -> list[BaseTool]:
     """根据项目根目录构建 ScannerAgent 的工具列表，无需初始化模型。"""
 
     authorized_root = project_root(root)
 
     # 复用公共注册中心的17个工具
-    tools = build_tools(authorized_root)
+    tools = build_tools(authorized_root, skill_group=SKILL_GROUP)
+
+    # 复用所有规则
+    rules = discover_rules()
 
     # ==========================================================
     # 1. 调用图分析
@@ -231,12 +238,35 @@ def build_scanner_tools(root: str | Path) -> list[BaseTool]:
             max_depth=max_depth,
         )
 
-    # 追加4个静态分析工具
+
+    # ==========================================================
+    # 5. 规则加载
+    # ==========================================================
+
+    @tool(parse_docstring=True)
+    def load_rules(rule_name: str) -> ToolResult:
+        """按名称加载安全规则文档，获取该领域的问题判定条件、证据要求和误报说明。
+
+        分析到某个安全领域的代码时调用，给出该领域的结论前应先加载。
+        规则内容仍在上下文中时无需重复加载。
+
+        规则只用于辅助判断。规则适用不代表存在漏洞，规则未列出的风险也应记录。
+
+        返回的 data.name 是规则名称，data.content 是规则文档的 YAML 原文。
+        失败时 error 提供错误码和原因。
+
+        Args:
+            rule_name: 规则文档索引中列出的名称，不带 .yaml 后缀。
+        """
+        return read_rules(rule_name, rules)
+
+    # 追加4个静态分析工具 + 规则
     tools.extend([
         analyze_call_graph,
         analyze_control_flow,
         analyze_data_flow,
         analyze_taint,
+        load_rules,
     ])
 
     return tools

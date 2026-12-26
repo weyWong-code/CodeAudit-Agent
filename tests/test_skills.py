@@ -54,10 +54,38 @@ def test_registry_loads_only_discovered_skills(tmp_path: Path, monkeypatch: Monk
         assert result["error"]["code"] == "SKILL_NOT_FOUND"
 
 
+def test_analyzer_skill_directory(tmp_path: Path) -> None:
+    """AnalyzerAgent 只能发现和读取自己目录下的技能，分组不对模型开放。"""
+    catalog = skills.discover_skills("analyzer")
+    assert set(catalog) == {"project-analysis", "python-analysis", "report-generation"}
+    tools = build_tools(tmp_path, skill_group="analyzer")
+    load = next(item for item in tools if item.name == "load_skill")
+    assert set(load.args) == {"skill_name"}
+    for name in catalog:
+        result = load.invoke({"skill_name": name})
+        assert result["success"] and result["data"]["name"] == name
+    for name in ("evidence-review", "../evidence-review"):
+        assert load.invoke({"skill_name": name})["error"]["code"] == "SKILL_NOT_FOUND"
+
+
+def test_analyzer_never_falls_back_to_parent(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
+    """同名技能移除后，不从上一级目录加载替代内容。"""
+    base = tmp_path / "skills"
+    monkeypatch.setattr(skills, "SKILLS_DIR", base)
+    for folder in (base, base / "analyzer"):
+        path = folder / "example" / "SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_text("---\nname: example\ndescription: 示例\n---\n正文", encoding="utf-8")
+    catalog = skills.discover_skills("analyzer")
+    assert catalog == {"example": "示例"}
+    (base / "analyzer" / "example" / "SKILL.md").unlink()
+    assert skills.load_skill("example", catalog, "analyzer")["error"]["code"] == "SKILL_READ_ERROR"
+
+
 def test_analyzer_adds_index_and_loads_skill_through_tool_loop(tmp_path: Path, monkeypatch: MonkeyPatch) -> None:
     """用模拟模型验证索引随系统提示保留，按需加载的完整正文通过 L1 归档。"""
     skill_name = "python-analysis"
-    skill_path = skills.SKILLS_DIR / skill_name / "SKILL.md"
+    skill_path = skills.SKILLS_DIR / "analyzer" / skill_name / "SKILL.md"
     original_content = skill_path.read_text(encoding="utf-8", newline="")
     task_dir = tmp_path / ".runtime" / "skills-test"
     turn = 0
@@ -68,6 +96,7 @@ def test_analyzer_adds_index_and_loads_skill_through_tool_loop(tmp_path: Path, m
         system_message = messages[0]
         assert isinstance(system_message, SystemMessage)
         assert f"- {skill_name} — " in system_message.content
+        assert "- evidence-review — " not in system_message.content
         assert "# Python 项目分析\n" not in system_message.content
         if turn == 1:
             assert len(messages) == 2

@@ -1,5 +1,7 @@
 # Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
 # CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+name: command
+description: 涵盖 Java 调用外部程序时的执行权限、程序来源、命令与参数边界、子进程配置和资源回收。
 schema_version: "2.1"
 version: "2.1.0"
 language: java

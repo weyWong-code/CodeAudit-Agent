@@ -1,5 +1,7 @@
 # Java 静态安全分析知识。规则只说明安全语义和证据边界，未列出的风险可独立记录。
 # CWE 为候选根因，按 cwe_note 取舍。规则适用、出现关联或缺少材料均不能直接判定漏洞或安全。
+name: file
+description: 涵盖 Java 文件读写、目录与链接解析、上传下载、临时文件管理和归档解压时的访问范围与资源限制。
 schema_version: "2.1"
 version: "2.1.0"
 language: java

@@ -1,4 +1,4 @@
-"""发现本项目自带的技能，并按任务启动时的索引读取技能正文。"""
+"""在指定的技能目录中发现元数据，并按启动时的索引读取技能正文。"""
 
 import logging
 from pathlib import Path
@@ -27,11 +27,12 @@ def read_front_matter(source: BinaryIO) -> dict:
     raise ValueError("缺少 YAML 结束分隔线。")
 
 
-def discover_skills() -> dict[str, str]:
-    """扫描本项目的技能目录，返回技能名称到描述的映射。"""
+def discover_skills(group: str = "") -> dict[str, str]:
+    """只扫描指定分组的直接子目录，返回技能名称与描述，不读取正文。"""
     skills: dict[str, str] = {}
     try:
         skills_dir = safe_path(SKILLS_DIR.parent, SKILLS_DIR)
+        skills_dir = safe_path(skills_dir, group)
         entries = sorted(skills_dir.iterdir())
     except FileNotFoundError:
         return skills
@@ -60,14 +61,15 @@ def discover_skills() -> dict[str, str]:
     return skills
 
 
-def load_skill(skill_name: str, skills: dict[str, str]) -> ToolResult:
-    """从本次已发现的技能中按名称读取完整 Markdown，返回统一工具结果。"""
+def load_skill(skill_name: str, skills: dict[str, str], group: str = "") -> ToolResult:
+    """按名称从发现技能时的同一分组读取正文，不回退到其他目录。"""
     if skill_name not in skills:
         return failure(ToolError("SKILL_NOT_FOUND", "未找到该技能，请使用系统提示中的技能名称。"))
 
     try:
-        # 调用方只提供名称，读取位置由本项目的技能目录和文件名决定。
+        # 分组由智能体指定，模型只能提供已登记的技能名。
         skills_dir = safe_path(SKILLS_DIR.parent, SKILLS_DIR)
+        skills_dir = safe_path(skills_dir, group)
         path = safe_path(skills_dir, Path(skill_name) / "SKILL.md")
         content = path.read_text(encoding="utf-8", newline="")
     except (OSError, UnicodeError, ToolError) as error:
